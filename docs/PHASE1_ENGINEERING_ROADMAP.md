@@ -162,7 +162,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E006** — Add database integration tests using disposable PostgreSQL. _(todo.md:70)_
 - [x] **E007** — Document migration and rollback procedures. _(todo.md:71)_
 - [x] **E008** — Update Compose with pinned versions and health checks. _(todo.md:75)_
-- [ ] **E009** — Add a local Qdrant readiness check. _(todo.md:77)_
+- [x] **E009** — Add a local Qdrant readiness check. _(todo.md:77)_
 - [ ] **E010** — Implement `archon dev` startup orchestration. _(todo.md:78)_
 - [ ] **E011** — Create `.archon/` with mode `0700`. _(todo.md:79)_
 - [ ] **E012** — Start required Compose services. _(todo.md:80)_

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hacrex/Archon-AI/internal/api"
+	"github.com/hacrex/Archon-AI/internal/provision"
 	"github.com/hacrex/Archon-AI/internal/store"
 )
 
@@ -200,6 +201,38 @@ func TestHealthReadinessAndRequestID(t *testing.T) {
 	srv.Handler().ServeHTTP(response, request)
 	if response.Header().Get("X-Request-ID") != "client-request-123" {
 		t.Fatalf("request ID was not preserved: %q", response.Header().Get("X-Request-ID"))
+	}
+}
+
+func TestReadinessChecksConfiguredQdrant(t *testing.T) {
+	qdrantServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/readyz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	qdrant, err := provision.NewQdrant(qdrantServer.URL)
+	if err != nil {
+		qdrantServer.Close()
+		t.Fatal(err)
+	}
+
+	srv := NewWithProvisioner(&fakeStore{}, qdrant)
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("healthy Qdrant readiness status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	qdrantServer.Close()
+	response = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable Qdrant readiness status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"code":"dependency_unavailable"`) {
+		t.Fatalf("unavailable Qdrant response = %s", response.Body.String())
 	}
 }
 

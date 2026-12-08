@@ -444,6 +444,12 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.provisioner != nil {
+		if err := s.provisioner.Health(r.Context()); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "dependency_unavailable", "qdrant is not ready")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
