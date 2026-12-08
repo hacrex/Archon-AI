@@ -23,8 +23,8 @@
   - [x] Python package checks
   - [x] YAML and JSON schema validation
 - [x] Add a migration runner and `schema_migrations` table.
-- [ ] Add dependency pinning and vulnerability scanning.
-- [ ] Add a `NOTICE`/third-party attribution process.
+- [x] Add dependency pinning and vulnerability scanning.
+- [x] Add a `NOTICE`/third-party attribution process.
 
 ## 1. Core v1 API contract
 
@@ -51,7 +51,7 @@
   - [x] `LIST /v1/projects/{project}/databases`
   - [x] `PATCH /v1/projects/{project}/databases/{name}`
   - [x] `DELETE /v1/projects/{project}/databases/{name}`
-- [ ] Support idempotency keys for mutating requests.
+- [x] Support idempotency keys for mutating requests.
 - [x] Add API unit tests.
 - [x] Add API handler and routing tests.
 - [x] Add PostgreSQL repository integration tests using testcontainers-go.
@@ -64,10 +64,10 @@
 - [x] Enforce parent/child ownership and soft-deletion rules.
 - [x] Persist spec snapshots and status transitions.
 - [x] Increment generation on desired-state changes.
-- [ ] Add optimistic concurrency/resource-version checks.
+- [x] Add optimistic concurrency/resource-version checks.
 - [x] Implement transactional outbox writes for every resource mutation.
-- [ ] Add outbox publisher interface with retry/backoff behavior.
-- [ ] Add database integration tests using disposable PostgreSQL.
+- [x] Add outbox publisher interface with retry/backoff behavior.
+- [x] Add database integration tests using disposable PostgreSQL.
 - [ ] Document migration and rollback procedures.
 
 ## 3. Local development runtime

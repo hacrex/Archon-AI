@@ -1,0 +1,43 @@
+Archon AI
+Copyright 2026 hacrex
+
+Archon AI is distributed under the Apache License, Version 2.0. See LICENSE.
+
+This repository includes or builds with the following third-party software. The
+listed versions are the versions declared in this repository at the time of the
+release. Each project retains its own copyright and license terms.
+
+Go dependencies
+---------------
+
+- github.com/jackc/pgx/v5 v5.7.2 — MIT License
+  PostgreSQL driver and toolkit for Go.
+  https://github.com/jackc/pgx
+
+- github.com/testcontainers/testcontainers-go v0.35.0 — MIT License
+  Disposable container integration tests.
+  https://github.com/testcontainers/testcontainers-go
+
+- golang.org/x/crypto v0.31.0 — BSD 3-Clause License
+  Go cryptography packages.
+  https://go.dev/x/crypto
+
+The Go module graph also contains transitive dependencies. Their exact versions
+and license texts are resolved from go.mod and go.sum and must be included in a
+binary or source distribution when required by their individual licenses.
+
+Runtime images and services
+---------------------------
+
+- PostgreSQL 16.4 — PostgreSQL License.
+  https://www.postgresql.org/about/licence/
+
+- NATS 2.10.22 — Apache License 2.0.
+  https://github.com/nats-io/nats-server
+
+- Qdrant v1.12.5 — Apache License 2.0.
+  https://github.com/qdrant/qdrant
+
+Archon AI does not redistribute these runtime images as source files. Operators
+are responsible for reviewing the license terms of images and optional adapters
+before redistributing a deployment bundle.

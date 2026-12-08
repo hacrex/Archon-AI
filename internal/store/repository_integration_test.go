@@ -98,7 +98,7 @@ func TestRepositoryPostgres(t *testing.T) {
 	}
 
 	project.Spec.DisplayName = "Support Platform"
-	if err := repository.UpdateProject(ctx, "support-bot", project); err != nil {
+	if err := repository.UpdateProject(ctx, "support-bot", project, loadedProject.Metadata.Generation); err != nil {
 		t.Fatalf("update project: %v", err)
 	}
 	loadedProject, err = repository.GetProject(ctx, "support-bot")
@@ -110,7 +110,7 @@ func TestRepositoryPostgres(t *testing.T) {
 	}
 
 	instance.Spec.Plan = "standard-4"
-	if err := repository.UpdateDatabaseInstance(ctx, "support-bot", "docs-index", instance); err != nil {
+	if err := repository.UpdateDatabaseInstance(ctx, "support-bot", "docs-index", instance, loadedInstance.Metadata.Generation); err != nil {
 		t.Fatalf("update database instance: %v", err)
 	}
 	if err := repository.UpdateDatabaseInstanceStatus(ctx, instance.Metadata.UID, "Ready", "reconciled", instance.Metadata.Generation); err != nil {
@@ -132,13 +132,13 @@ func TestRepositoryPostgres(t *testing.T) {
 		t.Fatalf("expected create/update outbox events, got %d", eventCount)
 	}
 
-	if err := repository.DeleteDatabaseInstance(ctx, "support-bot", "docs-index"); err != nil {
+	if err := repository.DeleteDatabaseInstance(ctx, "support-bot", "docs-index", loadedInstance.Metadata.Generation); err != nil {
 		t.Fatalf("delete database instance: %v", err)
 	}
 	if _, err := repository.GetDatabaseInstance(ctx, "support-bot", "docs-index"); err != ErrNotFound {
 		t.Fatalf("expected deleted database to be hidden, got %v", err)
 	}
-	if err := repository.DeleteProject(ctx, "support-bot"); err != nil {
+	if err := repository.DeleteProject(ctx, "support-bot", loadedProject.Metadata.Generation); err != nil {
 		t.Fatalf("delete project: %v", err)
 	}
 	if _, err := repository.GetProject(ctx, "support-bot"); err != ErrNotFound {

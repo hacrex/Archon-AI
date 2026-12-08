@@ -9,16 +9,19 @@ import (
 	"testing"
 
 	"github.com/hacrex/Archon-AI/internal/api"
+	"github.com/hacrex/Archon-AI/internal/store"
 )
 
 type fakeStore struct {
-	project   *api.Project
-	instance  *api.DatabaseInstance
-	deleted   string
-	projectDB string
+	project        *api.Project
+	instance       *api.DatabaseInstance
+	deleted        string
+	projectDB      string
+	createProjects int
 }
 
 func (f *fakeStore) CreateProject(_ context.Context, p *api.Project) error {
+	f.createProjects++
 	f.project = p
 	p.Metadata.UID = "project-1"
 	return nil
@@ -35,12 +38,22 @@ func (f *fakeStore) GetProject(_ context.Context, name string) (*api.Project, er
 	}
 	return f.project, nil
 }
-func (f *fakeStore) UpdateProject(_ context.Context, name string, p *api.Project) error {
+func (f *fakeStore) UpdateProject(_ context.Context, name string, p *api.Project, expectedGeneration int64) error {
+	if expectedGeneration != 1 {
+		return store.ErrConflict
+	}
 	p.Metadata.Name = name
+	p.Metadata.Generation = expectedGeneration + 1
 	f.project = p
 	return nil
 }
-func (f *fakeStore) DeleteProject(_ context.Context, name string) error { f.deleted = name; return nil }
+func (f *fakeStore) DeleteProject(_ context.Context, name string, expectedGeneration int64) error {
+	if expectedGeneration != 1 {
+		return errors.New("unexpected project generation")
+	}
+	f.deleted = name
+	return nil
+}
 func (f *fakeStore) CreateDatabaseInstance(_ context.Context, d *api.DatabaseInstance) error {
 	f.instance = d
 	d.Metadata.UID = "database-1"
@@ -52,8 +65,12 @@ func (f *fakeStore) GetDatabaseInstance(_ context.Context, project, name string)
 	}
 	return f.instance, nil
 }
-func (f *fakeStore) UpdateDatabaseInstance(_ context.Context, project, name string, d *api.DatabaseInstance) error {
+func (f *fakeStore) UpdateDatabaseInstance(_ context.Context, project, name string, d *api.DatabaseInstance, expectedGeneration int64) error {
+	if expectedGeneration != 1 {
+		return store.ErrConflict
+	}
 	d.Metadata.Project, d.Metadata.Name = project, name
+	d.Metadata.Generation = expectedGeneration + 1
 	f.instance = d
 	return nil
 }
@@ -63,7 +80,10 @@ func (f *fakeStore) ListDatabaseInstances(_ context.Context, project string) ([]
 	}
 	return []api.DatabaseInstance{*f.instance}, nil
 }
-func (f *fakeStore) DeleteDatabaseInstance(_ context.Context, project, name string) error {
+func (f *fakeStore) DeleteDatabaseInstance(_ context.Context, project, name string, expectedGeneration int64) error {
+	if expectedGeneration != 2 {
+		return store.ErrConflict
+	}
 	f.projectDB = project + "/" + name
 	return nil
 }
@@ -97,6 +117,7 @@ func TestProjectCRUDRoutes(t *testing.T) {
 	}
 
 	request = httptest.NewRequest(http.MethodDelete, "/v1/projects/support-bot", nil)
+	request.Header.Set("If-Match", `"1"`)
 	response = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusAccepted || store.deleted != "support-bot" {
@@ -126,6 +147,7 @@ func TestDatabaseRoutes(t *testing.T) {
 	}
 
 	request = httptest.NewRequest(http.MethodPatch, "/v1/projects/support-bot/databases/docs-index", strings.NewReader(body))
+	request.Header.Set("If-Match", `"1"`)
 	response = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -133,6 +155,7 @@ func TestDatabaseRoutes(t *testing.T) {
 	}
 
 	request = httptest.NewRequest(http.MethodDelete, "/v1/projects/support-bot/databases/docs-index", nil)
+	request.Header.Set("If-Match", `"2"`)
 	response = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusAccepted || store.projectDB != "support-bot/docs-index" {
@@ -192,5 +215,72 @@ func TestValidationErrorHasStableFields(t *testing.T) {
 		if !strings.Contains(body, field) {
 			t.Fatalf("validation response missing %s: %s", field, body)
 		}
+	}
+}
+
+func TestIdempotencyKeyReplaysMutation(t *testing.T) {
+	store := &fakeStore{}
+	srv := New(store)
+	body := `{"metadata":{"name":"support-bot"},"spec":{"displayName":"Support Bot"}}`
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/projects", strings.NewReader(body))
+	request.Header.Set("Idempotency-Key", "create-support-bot-1")
+	first := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(first, request)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first create status = %d, body = %s", first.Code, first.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/v1/projects", strings.NewReader(body))
+	request.Header.Set("Idempotency-Key", "create-support-bot-1")
+	second := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(second, request)
+	if second.Code != first.Code || second.Body.String() != first.Body.String() {
+		t.Fatalf("replayed response = %d %s, want %d %s", second.Code, second.Body.String(), first.Code, first.Body.String())
+	}
+	if store.createProjects != 1 {
+		t.Fatalf("mutation ran %d times, want 1", store.createProjects)
+	}
+}
+
+func TestIdempotencyKeyRejectsDifferentRequest(t *testing.T) {
+	srv := New(&fakeStore{})
+	key := "create-support-bot-2"
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/projects", strings.NewReader(`{"metadata":{"name":"support-bot"},"spec":{"displayName":"Support Bot"}}`))
+	request.Header.Set("Idempotency-Key", key)
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("first create status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/v1/projects", strings.NewReader(`{"metadata":{"name":"other-bot"},"spec":{"displayName":"Other Bot"}}`))
+	request.Header.Set("Idempotency-Key", key)
+	response = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"idempotency_key_reused"`) {
+		t.Fatalf("conflicting request status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestResourceMutationsRequireAndCheckIfMatch(t *testing.T) {
+	fake := &fakeStore{project: &api.Project{Metadata: api.Metadata{Name: "support-bot", Generation: 1}, Spec: api.ProjectSpec{DisplayName: "Support Bot", Environment: "dev", Region: "local"}}}
+	srv := New(fake)
+	body := `{"spec":{"displayName":"Updated Support Bot"}}`
+
+	request := httptest.NewRequest(http.MethodPatch, "/v1/projects/support-bot", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusPreconditionRequired {
+		t.Fatalf("missing If-Match status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodPatch, "/v1/projects/support-bot", strings.NewReader(body))
+	request.Header.Set("If-Match", `"2"`)
+	response = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"resource_version_conflict"`) {
+		t.Fatalf("stale If-Match status = %d, body = %s", response.Code, response.Body.String())
 	}
 }

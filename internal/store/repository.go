@@ -17,6 +17,7 @@ import (
 var ErrNotFound = errors.New("resource not found")
 var ErrProjectNotEmpty = errors.New("project has active database instances")
 var ErrForbidden = errors.New("project access denied")
+var ErrConflict = errors.New("resource version conflict")
 
 // ProjectAuthorizer is the persistence contract used by the HTTP middleware.
 // Organization owners/admins are resolved as implicit project administrators;
@@ -355,7 +356,7 @@ func roleRank(role auth.Role) int {
 	}
 }
 
-func (r *Repository) UpdateProject(ctx context.Context, name string, project *api.Project) error {
+func (r *Repository) UpdateProject(ctx context.Context, name string, project *api.Project, expectedGeneration int64) error {
 	if project == nil {
 		return errors.New("project is required")
 	}
@@ -393,9 +394,12 @@ func (r *Repository) UpdateProject(ctx context.Context, name string, project *ap
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE projects SET display_name = $1, description = $2, environment = $3, region = $4,
 			spec = $5::jsonb, labels = $6::jsonb, annotations = $7::jsonb, generation = generation + 1
-		WHERE id = $8
-		RETURNING generation, updated_at`, project.Spec.DisplayName, project.Spec.Description, project.Spec.Environment, project.Spec.Region, spec, labels, annotations, id).
+		WHERE id = $8 AND generation = $9
+		RETURNING generation, updated_at`, project.Spec.DisplayName, project.Spec.Description, project.Spec.Environment, project.Spec.Region, spec, labels, annotations, id, expectedGeneration).
 		Scan(&generation, &updatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrConflict
+		}
 		return fmt.Errorf("update project: %w", err)
 	}
 	project.Metadata.UID = id
@@ -410,7 +414,7 @@ func (r *Repository) UpdateProject(ctx context.Context, name string, project *ap
 	return nil
 }
 
-func (r *Repository) DeleteProject(ctx context.Context, name string) error {
+func (r *Repository) DeleteProject(ctx context.Context, name string, expectedGeneration int64) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin project delete: %w", err)
@@ -431,7 +435,10 @@ func (r *Repository) DeleteProject(ctx context.Context, name string) error {
 		return ErrProjectNotEmpty
 	}
 	var phase string
-	if err := tx.QueryRowContext(ctx, `UPDATE projects SET phase = 'Deleting', deleted_at = now(), generation = generation + 1 WHERE id = $1 RETURNING phase`, projectID).Scan(&phase); err != nil {
+	if err := tx.QueryRowContext(ctx, `UPDATE projects SET phase = 'Deleting', deleted_at = now(), generation = generation + 1 WHERE id = $1 AND generation = $2 RETURNING phase`, projectID, expectedGeneration).Scan(&phase); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrConflict
+		}
 		return fmt.Errorf("delete project: %w", err)
 	}
 	payload := map[string]string{"name": name, "phase": phase}
@@ -519,7 +526,7 @@ func (r *Repository) GetDatabaseInstance(ctx context.Context, projectName, name 
 	return scanDatabaseInstance(row)
 }
 
-func (r *Repository) UpdateDatabaseInstance(ctx context.Context, projectName, name string, instance *api.DatabaseInstance) error {
+func (r *Repository) UpdateDatabaseInstance(ctx context.Context, projectName, name string, instance *api.DatabaseInstance, expectedGeneration int64) error {
 	if instance == nil {
 		return errors.New("database instance is required")
 	}
@@ -573,9 +580,12 @@ func (r *Repository) UpdateDatabaseInstance(ctx context.Context, projectName, na
 		UPDATE database_instances SET engine = $1, version = $2, plan = $3, replicas = $4, shards = $5,
 			storage = $6::jsonb, backup = $7::jsonb, network = $8::jsonb, spec = $9::jsonb,
 			labels = $10::jsonb, annotations = $11::jsonb, generation = generation + 1
-		WHERE id = $12
-		RETURNING generation, updated_at`, instance.Spec.Engine, instance.Spec.Version, instance.Spec.Plan, instance.Spec.Replicas, instance.Spec.Shards, storage, backup, network, spec, labels, annotations, id).
+		WHERE id = $12 AND generation = $13
+		RETURNING generation, updated_at`, instance.Spec.Engine, instance.Spec.Version, instance.Spec.Plan, instance.Spec.Replicas, instance.Spec.Shards, storage, backup, network, spec, labels, annotations, id, expectedGeneration).
 		Scan(&generation, &updatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrConflict
+		}
 		return fmt.Errorf("update database instance: %w", err)
 	}
 	instance.Metadata.UID = id
@@ -616,7 +626,7 @@ func (r *Repository) ListDatabaseInstances(ctx context.Context, projectName stri
 	return instances, nil
 }
 
-func (r *Repository) DeleteDatabaseInstance(ctx context.Context, projectName, name string) error {
+func (r *Repository) DeleteDatabaseInstance(ctx context.Context, projectName, name string, expectedGeneration int64) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin database delete: %w", err)
@@ -631,8 +641,12 @@ func (r *Repository) DeleteDatabaseInstance(ctx context.Context, projectName, na
 		}
 		return fmt.Errorf("find database instance: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE database_instances SET phase = 'Deleting', deleted_at = now(), generation = generation + 1 WHERE id = $1`, id); err != nil {
+	result, err := tx.ExecContext(ctx, `UPDATE database_instances SET phase = 'Deleting', deleted_at = now(), generation = generation + 1 WHERE id = $1 AND generation = $2`, id, expectedGeneration)
+	if err != nil {
 		return fmt.Errorf("delete database instance: %w", err)
+	}
+	if count, _ := result.RowsAffected(); count == 0 {
+		return ErrConflict
 	}
 	if err := insertOutbox(ctx, tx, "DatabaseInstance", id, "DatabaseInstanceDeleted", map[string]string{"project": projectName, "name": name}); err != nil {
 		return err

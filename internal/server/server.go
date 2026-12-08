@@ -2,8 +2,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +16,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hacrex/Archon-AI/internal/api"
@@ -30,13 +33,13 @@ type ResourceStore interface {
 	CreateProject(context.Context, *api.Project) error
 	ListProjects(context.Context) ([]api.Project, error)
 	GetProject(context.Context, string) (*api.Project, error)
-	UpdateProject(context.Context, string, *api.Project) error
-	DeleteProject(context.Context, string) error
+	UpdateProject(context.Context, string, *api.Project, int64) error
+	DeleteProject(context.Context, string, int64) error
 	CreateDatabaseInstance(context.Context, *api.DatabaseInstance) error
 	GetDatabaseInstance(context.Context, string, string) (*api.DatabaseInstance, error)
-	UpdateDatabaseInstance(context.Context, string, string, *api.DatabaseInstance) error
+	UpdateDatabaseInstance(context.Context, string, string, *api.DatabaseInstance, int64) error
 	ListDatabaseInstances(context.Context, string) ([]api.DatabaseInstance, error)
-	DeleteDatabaseInstance(context.Context, string, string) error
+	DeleteDatabaseInstance(context.Context, string, string, int64) error
 }
 
 type readinessChecker interface {
@@ -52,10 +55,19 @@ type authenticationStore interface {
 }
 
 type Server struct {
-	mux         *http.ServeMux
-	store       ResourceStore
-	provisioner *provision.Qdrant
-	auth        authenticationStore
+	mux             *http.ServeMux
+	store           ResourceStore
+	provisioner     *provision.Qdrant
+	auth            authenticationStore
+	idempotencyMu   sync.Mutex
+	idempotencyData map[string]idempotencyRecord
+}
+
+type idempotencyRecord struct {
+	fingerprint string
+	statusCode  int
+	header      http.Header
+	body        []byte
 }
 
 // New creates an HTTP server. A nil store keeps health and version endpoints
@@ -65,7 +77,7 @@ func New(repositories ...ResourceStore) *Server {
 	if len(repositories) > 0 {
 		repository = repositories[0]
 	}
-	s := &Server{mux: http.NewServeMux(), store: repository}
+	s := &Server{mux: http.NewServeMux(), store: repository, idempotencyData: make(map[string]idempotencyRecord)}
 	if authStore, ok := repository.(authenticationStore); ok {
 		s.auth = authStore
 	}
@@ -75,7 +87,7 @@ func New(repositories ...ResourceStore) *Server {
 
 // NewWithProvisioner creates an API server with the optional Qdrant adapter.
 func NewWithProvisioner(repository ResourceStore, qdrant *provision.Qdrant) *Server {
-	s := &Server{mux: http.NewServeMux(), store: repository, provisioner: qdrant}
+	s := &Server{mux: http.NewServeMux(), store: repository, provisioner: qdrant, idempotencyData: make(map[string]idempotencyRecord)}
 	if authStore, ok := repository.(authenticationStore); ok {
 		s.auth = authStore
 	}
@@ -85,7 +97,98 @@ func NewWithProvisioner(repository ResourceStore, qdrant *provision.Qdrant) *Ser
 
 // Handler returns the server with request ID and structured access-log middleware.
 func (s *Server) Handler() http.Handler {
-	return requestLogging(withRequestID(cors(s.authenticate(s.authorize(s.mux)))))
+	return requestLogging(withRequestID(cors(s.authenticate(s.authorize(s.idempotency(s.mux))))))
+}
+
+func (s *Server) idempotency(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		if key == "" || !isMutatingMethod(r.Method) || strings.HasPrefix(r.URL.Path, "/v1/auth/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if len(key) > 255 {
+			writeError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key must be 255 characters or fewer")
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "request body could not be read")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		fingerprint := requestFingerprint(r, body)
+		scope := "anonymous"
+		if principal, ok := principalFromContext(r.Context()); ok {
+			scope = principal.Organization + ":" + principal.UserID
+		}
+		cacheKey := scope + "\x00" + r.Method + "\x00" + r.URL.RequestURI() + "\x00" + key
+
+		s.idempotencyMu.Lock()
+		defer s.idempotencyMu.Unlock()
+		if record, ok := s.idempotencyData[cacheKey]; ok {
+			if record.fingerprint != fingerprint {
+				writeError(w, http.StatusConflict, "idempotency_key_reused", "Idempotency-Key was already used with a different request")
+				return
+			}
+			replayIdempotencyResponse(w, record)
+			return
+		}
+
+		capture := &idempotencyResponseWriter{header: make(http.Header), body: new(bytes.Buffer)}
+		next.ServeHTTP(capture, r)
+		record := idempotencyRecord{fingerprint: fingerprint, statusCode: capture.statusCode, header: capture.header.Clone(), body: append([]byte(nil), capture.body.Bytes()...)}
+		s.idempotencyData[cacheKey] = record
+		copyResponse(w, record)
+	})
+}
+
+type idempotencyResponseWriter struct {
+	header     http.Header
+	body       *bytes.Buffer
+	statusCode int
+}
+
+func (w *idempotencyResponseWriter) Header() http.Header { return w.header }
+
+func (w *idempotencyResponseWriter) WriteHeader(statusCode int) {
+	if w.statusCode == 0 {
+		w.statusCode = statusCode
+	}
+}
+
+func (w *idempotencyResponseWriter) Write(body []byte) (int, error) {
+	if w.statusCode == 0 {
+		w.statusCode = http.StatusOK
+	}
+	return w.body.Write(body)
+}
+
+func isMutatingMethod(method string) bool {
+	return method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
+}
+
+func requestFingerprint(r *http.Request, body []byte) string {
+	hash := sha256.Sum256(append([]byte(r.Method+"\x00"+r.URL.RequestURI()+"\x00"), body...))
+	return hex.EncodeToString(hash[:])
+}
+
+func replayIdempotencyResponse(w http.ResponseWriter, record idempotencyRecord) {
+	copyResponse(w, record)
+}
+
+func copyResponse(w http.ResponseWriter, record idempotencyRecord) {
+	for key, values := range record.header {
+		for _, value := range values {
+			w.Header().Add(key, value)
+		}
+	}
+	statusCode := record.statusCode
+	if statusCode == 0 {
+		statusCode = http.StatusOK
+	}
+	w.WriteHeader(statusCode)
+	_, _ = w.Write(record.body)
 }
 
 func cors(next http.Handler) http.Handler {
@@ -478,8 +581,14 @@ func (s *Server) projectResource(w http.ResponseWriter, r *http.Request, name st
 			s.writeStoreError(w, err)
 			return
 		}
+		setResourceETag(w, project.Metadata.Generation)
 		writeJSON(w, http.StatusOK, project)
 	case http.MethodPatch:
+		expectedGeneration, err := parseIfMatch(r)
+		if err != nil {
+			writeError(w, http.StatusPreconditionRequired, "precondition_required", err.Error())
+			return
+		}
 		var project api.Project
 		if err := decodeJSON(r, &project); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -491,13 +600,19 @@ func (s *Server) projectResource(w http.ResponseWriter, r *http.Request, name st
 			writeValidationError(w, err)
 			return
 		}
-		if err := s.store.UpdateProject(r.Context(), name, &project); err != nil {
+		if err := s.store.UpdateProject(r.Context(), name, &project, expectedGeneration); err != nil {
 			s.writeStoreError(w, err)
 			return
 		}
+		setResourceETag(w, project.Metadata.Generation)
 		writeJSON(w, http.StatusOK, project)
 	case http.MethodDelete:
-		if err := s.store.DeleteProject(r.Context(), name); err != nil {
+		expectedGeneration, err := parseIfMatch(r)
+		if err != nil {
+			writeError(w, http.StatusPreconditionRequired, "precondition_required", err.Error())
+			return
+		}
+		if err := s.store.DeleteProject(r.Context(), name, expectedGeneration); err != nil {
 			s.writeStoreError(w, err)
 			return
 		}
@@ -617,6 +732,7 @@ func (s *Server) databaseCollection(w http.ResponseWriter, r *http.Request, proj
 			instance.Status.Phase, instance.Status.Message = phase, message
 			instance.Status.ObservedGeneration = instance.Metadata.Generation
 		}
+		setResourceETag(w, instance.Metadata.Generation)
 		w.Header().Set("Location", fmt.Sprintf("/v1/projects/%s/databases/%s", projectName, instance.Metadata.Name))
 		writeJSON(w, http.StatusAccepted, instance)
 	default:
@@ -632,8 +748,14 @@ func (s *Server) databaseResource(w http.ResponseWriter, r *http.Request, projec
 			s.writeStoreError(w, err)
 			return
 		}
+		setResourceETag(w, instance.Metadata.Generation)
 		writeJSON(w, http.StatusOK, instance)
 	case http.MethodPatch:
+		expectedGeneration, err := parseIfMatch(r)
+		if err != nil {
+			writeError(w, http.StatusPreconditionRequired, "precondition_required", err.Error())
+			return
+		}
 		var instance api.DatabaseInstance
 		if err := decodeJSON(r, &instance); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -646,13 +768,19 @@ func (s *Server) databaseResource(w http.ResponseWriter, r *http.Request, projec
 			writeValidationError(w, err)
 			return
 		}
-		if err := s.store.UpdateDatabaseInstance(r.Context(), projectName, name, &instance); err != nil {
+		if err := s.store.UpdateDatabaseInstance(r.Context(), projectName, name, &instance, expectedGeneration); err != nil {
 			s.writeStoreError(w, err)
 			return
 		}
+		setResourceETag(w, instance.Metadata.Generation)
 		writeJSON(w, http.StatusOK, instance)
 	case http.MethodDelete:
-		if err := s.store.DeleteDatabaseInstance(r.Context(), projectName, name); err != nil {
+		expectedGeneration, err := parseIfMatch(r)
+		if err != nil {
+			writeError(w, http.StatusPreconditionRequired, "precondition_required", err.Error())
+			return
+		}
+		if err := s.store.DeleteDatabaseInstance(r.Context(), projectName, name, expectedGeneration); err != nil {
 			s.writeStoreError(w, err)
 			return
 		}
@@ -671,6 +799,8 @@ func (s *Server) databaseResource(w http.ResponseWriter, r *http.Request, projec
 
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, "resource_version_conflict", err.Error())
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, store.ErrForbidden):
@@ -679,6 +809,25 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "project_not_empty", err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal_error", "resource operation failed")
+	}
+}
+
+func parseIfMatch(r *http.Request) (int64, error) {
+	value := strings.TrimSpace(r.Header.Get("If-Match"))
+	if value == "" {
+		return 0, errors.New("If-Match must contain the resource generation")
+	}
+	value = strings.Trim(value, `"`)
+	generation, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || generation < 1 {
+		return 0, errors.New("If-Match must contain a positive resource generation")
+	}
+	return generation, nil
+}
+
+func setResourceETag(w http.ResponseWriter, generation int64) {
+	if generation > 0 {
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, generation))
 	}
 }
 
