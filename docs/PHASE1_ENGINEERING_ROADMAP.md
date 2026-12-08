@@ -160,7 +160,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E004** — Add optimistic concurrency/resource-version checks. _(todo.md:67)_
 - [x] **E005** — Add outbox publisher interface with retry/backoff behavior. _(todo.md:69)_
 - [x] **E006** — Add database integration tests using disposable PostgreSQL. _(todo.md:70)_
-- [ ] **E007** — Document migration and rollback procedures. _(todo.md:71)_
+- [x] **E007** — Document migration and rollback procedures. _(todo.md:71)_
 - [ ] **E008** — Update Compose with pinned versions and health checks. _(todo.md:75)_
 - [ ] **E009** — Add a local Qdrant readiness check. _(todo.md:77)_
 - [ ] **E010** — Implement `archon dev` startup orchestration. _(todo.md:78)_

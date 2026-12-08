@@ -116,7 +116,65 @@ archon dev down --compose-file ./deploy/docker-compose.yml
 
 The state directory is mode `0700` and the state file is mode `0600`. It is ignored by Git and should not be copied between machines.
 
-### 3.2 Troubleshooting startup
+### 3.2 Migration and rollback procedures
+
+The API and `archon install` apply pending forward migrations from the directory
+specified by `ARCHON_MIGRATIONS_DIR` (default: `migrations`). Each migration is
+run in its own transaction and is recorded in PostgreSQL's
+`schema_migrations` table only after it commits. A PostgreSQL advisory lock
+serializes concurrent startup or install attempts, so it is safe for more than
+one API replica to start at the same time. A failed migration is rolled back
+and is not recorded as applied.
+
+For normal development, do not run SQL by hand. Start the stack and let the API
+apply pending migrations:
+
+```bash
+archon dev
+```
+
+To inspect migration state, connect to the product database and list the
+applied versions:
+
+```bash
+export ARCHON_DB_URL='postgres://archon:archon@127.0.0.1:5432/archon?sslmode=disable'
+psql "$ARCHON_DB_URL" \
+  -c 'SELECT version, applied_at FROM schema_migrations ORDER BY version;'
+```
+
+Never edit a forward migration after it has been applied to a shared database.
+Add the next numbered `NNN_description.sql` file instead. The matching
+`NNN_description_down.sql` file is provided for explicit, destructive rollback
+workflows; the migration runner never executes down files automatically.
+
+Before any rollback, stop the API so that it cannot write while the schema is
+being changed, and take a verified backup:
+
+```bash
+archon dev down
+pg_dump --format=custom --file="archon-$(date +%Y%m%d-%H%M%S).dump" "$ARCHON_DB_URL"
+```
+
+For a local disposable database, roll back only the latest migration by running
+its matching down script, then remove that version from the migration ledger:
+
+```bash
+psql "$ARCHON_DB_URL" -v ON_ERROR_STOP=1 \
+  -f migrations/005_organizations_down.sql
+psql "$ARCHON_DB_URL" -v ON_ERROR_STOP=1 \
+  -c "DELETE FROM schema_migrations WHERE version = '005_organizations';"
+```
+
+To return a local database to an empty pre-migration state, run down scripts in
+reverse order (`005`, `004`, `003`, `002`, then `001`) and remove the matching
+ledger rows only after each script succeeds. The `001` down script also drops
+the core tables and trigger function. This is destructive and can permanently
+remove projects, identities, sessions, and outbox events; restore the dump
+instead when data must be preserved. After rollback, restart the stack to
+reapply the forward migrations, or deliberately destroy and recreate the local
+Compose volumes with `archon dev down --volumes`.
+
+### 3.3 Troubleshooting startup
 
 If startup fails, inspect the services:
 

@@ -68,7 +68,7 @@
 - [x] Implement transactional outbox writes for every resource mutation.
 - [x] Add outbox publisher interface with retry/backoff behavior.
 - [x] Add database integration tests using disposable PostgreSQL.
-- [ ] Document migration and rollback procedures.
+- [x] Document migration and rollback procedures.
 
 ## 3. Local development runtime
 
