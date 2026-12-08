@@ -72,7 +72,7 @@
 
 ## 3. Local development runtime
 
-- [ ] Update Compose with pinned versions and health checks.
+- [x] Update Compose with pinned versions and health checks.
 - [x] Add a local PostgreSQL readiness check.
 - [ ] Add a local Qdrant readiness check.
 - [ ] Implement `archon dev` startup orchestration.
