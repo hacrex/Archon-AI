@@ -84,7 +84,36 @@ func TestDevReadinessFailureStopsServices(t *testing.T) {
 		t.Fatal(readErr)
 	}
 	if !strings.Contains(string(log), "down") {
-		t.Fatalf("cleanup did not invoke docker down: %s", log)
+		t.Fatalf("cleanup did not invoke docker down: %s", string(log))
+	}
+}
+
+func TestDevComposeFailureStopsServices(t *testing.T) {
+	changeWorkingDirectory(t, t.TempDir())
+	composeFile := "docker-compose.yml"
+	if err := os.WriteFile(composeFile, []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(t.TempDir(), "docker-args.log")
+	binDir := t.TempDir()
+	dockerPath := filepath.Join(binDir, "docker")
+	content := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\ncase \" $* \" in *' up '*) exit 1;; esac\nexit 0\n", logFile)
+	if err := os.WriteFile(dockerPath, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	err := dev([]string{"--compose-file", composeFile, "--timeout", "1s"})
+	if err == nil || !strings.Contains(err.Error(), "services were stopped") {
+		t.Fatalf("dev() error = %v, want startup cleanup error", err)
+	}
+	log, readErr := os.ReadFile(logFile)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	text := string(log)
+	if !strings.Contains(text, "compose -f "+composeFile+" up -d --build") || !strings.Contains(text, "compose -f "+composeFile+" down") {
+		t.Fatalf("unexpected docker invocations: %s", text)
 	}
 }
 

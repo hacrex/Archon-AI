@@ -75,17 +75,17 @@
 - [x] Update Compose with pinned versions and health checks.
 - [x] Add a local PostgreSQL readiness check.
 - [x] Add a local Qdrant readiness check.
-- [ ] Implement `archon dev` startup orchestration.
-  - [ ] Create `.archon/` with mode `0700`.
-  - [ ] Start required Compose services.
+- [x] Implement `archon dev` startup orchestration.
+  - [x] Create `.archon/` with mode `0700`.
+  - [x] Start required Compose services.
   - [x] Apply migrations.
-  - [ ] Start the API.
-  - [ ] Poll `/livez` and `/readyz` with a bounded timeout.
-  - [ ] Write PID and context metadata.
-- [ ] Implement `archon dev down` cleanup behavior.
-- [ ] Ensure startup failure cleans up child processes.
-- [ ] Keep local services loopback-only by default.
-- [ ] Add an end-to-end smoke test for startup and teardown.
+  - [x] Start the API.
+  - [x] Poll `/livez` and `/readyz` with a bounded timeout.
+  - [x] Write PID and context metadata.
+- [x] Implement `archon dev down` cleanup behavior.
+- [x] Ensure startup failure cleans up child processes.
+- [x] Keep local services loopback-only by default.
+- [x] Add an end-to-end smoke test for startup and teardown.
 
 ## 4. Qdrant DatabaseInstance adapter
 

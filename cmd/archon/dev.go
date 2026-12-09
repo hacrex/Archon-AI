@@ -56,7 +56,8 @@ func dev(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	if err := runCompose(ctx, *composeFile, "up", "-d", "--build"); err != nil {
-		return fmt.Errorf("start local services: %w", err)
+		_ = runCompose(context.Background(), *composeFile, "down")
+		return fmt.Errorf("start local services: %w; services were stopped", err)
 	}
 	fmt.Printf("started local services; waiting for %s\n", strings.TrimRight(*apiURL, "/"))
 	if err := waitForAPI(ctx, *apiURL); err != nil {
@@ -65,7 +66,8 @@ func dev(args []string) error {
 	}
 	state := devState{ComposeFile: *composeFile, APIURL: strings.TrimRight(*apiURL, "/"), StartedAt: time.Now().UTC(), PID: os.Getpid()}
 	if err := writeDevState(state); err != nil {
-		return err
+		_ = runCompose(context.Background(), *composeFile, "down")
+		return fmt.Errorf("write local state: %w; services were stopped", err)
 	}
 	fmt.Printf("Archon is ready at %s\n", state.APIURL)
 	fmt.Println("Next: archon bootstrap-user --email owner@example.com --display-name 'Local Owner' --password-stdin")

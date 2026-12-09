@@ -163,16 +163,16 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E007** — Document migration and rollback procedures. _(todo.md:71)_
 - [x] **E008** — Update Compose with pinned versions and health checks. _(todo.md:75)_
 - [x] **E009** — Add a local Qdrant readiness check. _(todo.md:77)_
-- [ ] **E010** — Implement `archon dev` startup orchestration. _(todo.md:78)_
-- [ ] **E011** — Create `.archon/` with mode `0700`. _(todo.md:79)_
-- [ ] **E012** — Start required Compose services. _(todo.md:80)_
-- [ ] **E013** — Start the API. _(todo.md:82)_
-- [ ] **E014** — Poll `/livez` and `/readyz` with a bounded timeout. _(todo.md:83)_
-- [ ] **E015** — Write PID and context metadata. _(todo.md:84)_
-- [ ] **E016** — Implement `archon dev down` cleanup behavior. _(todo.md:85)_
-- [ ] **E017** — Ensure startup failure cleans up child processes. _(todo.md:86)_
-- [ ] **E018** — Keep local services loopback-only by default. _(todo.md:87)_
-- [ ] **E019** — Add an end-to-end smoke test for startup and teardown. _(todo.md:88)_
+- [x] **E010** — Implement `archon dev` startup orchestration. _(todo.md:78)_
+- [x] **E011** — Create `.archon/` with mode `0700`. _(todo.md:79)_
+- [x] **E012** — Start required Compose services. _(todo.md:80)_
+- [x] **E013** — Start the API. _(todo.md:82)_
+- [x] **E014** — Poll `/livez` and `/readyz` with a bounded timeout. _(todo.md:83)_
+- [x] **E015** — Write PID and context metadata. _(todo.md:84)_
+- [x] **E016** — Implement `archon dev down` cleanup behavior. _(todo.md:85)_
+- [x] **E017** — Ensure startup failure cleans up child processes. _(todo.md:86)_
+- [x] **E018** — Keep local services loopback-only by default. _(todo.md:87)_
+- [x] **E019** — Add an end-to-end smoke test for startup and teardown. _(todo.md:88)_
 - [ ] **E020** — Add bounded retries and exponential backoff. _(todo.md:98)_
 - [ ] **E021** — Add query/upsert/delete binding operations. _(todo.md:99)_
 - [ ] **E022** — Add Qdrant adapter conformance tests. _(todo.md:100)_
