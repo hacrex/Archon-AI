@@ -14,8 +14,12 @@ import (
 const APIVersion = "archon.dev/v1"
 
 var (
-	namePattern     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	quantityPattern = regexp.MustCompile(`^[0-9]+(m|Ki|Mi|Gi|Ti|Pi|Ei)?$`)
+	namePattern       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	quantityPattern   = regexp.MustCompile(`^[0-9]+(m|Ki|Mi|Gi|Ti|Pi|Ei)?$`)
+	entrypointPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*:[A-Za-z_][A-Za-z0-9_.-]*$`)
+	runtimePattern    = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
+	secretPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	timeoutPattern    = regexp.MustCompile(`^[1-9][0-9]*(ms|s|m|h)$`)
 )
 
 type Metadata struct {
@@ -111,9 +115,72 @@ type AgentFunction struct {
 }
 
 type AgentFunctionSpec struct {
-	Runtime    string `json:"runtime" yaml:"runtime"`
-	Entrypoint string `json:"entrypoint" yaml:"entrypoint"`
-	Isolation  string `json:"isolation" yaml:"isolation"`
+	Runtime    string         `json:"runtime" yaml:"runtime"`
+	Entrypoint string         `json:"entrypoint" yaml:"entrypoint"`
+	Source     *AgentSource   `json:"source,omitempty" yaml:"source,omitempty"`
+	Triggers   []AgentTrigger `json:"triggers,omitempty" yaml:"triggers,omitempty"`
+	Resources  AgentResources `json:"resources,omitempty" yaml:"resources,omitempty"`
+	Isolation  string         `json:"isolation" yaml:"isolation"`
+	Bindings   AgentBindings  `json:"bindings,omitempty" yaml:"bindings,omitempty"`
+	Secrets    []string       `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	Egress     *AgentEgress   `json:"egress,omitempty" yaml:"egress,omitempty"`
+}
+
+type AgentSource struct {
+	Git string `json:"git" yaml:"git"`
+	Ref string `json:"ref" yaml:"ref"`
+}
+
+type AgentTrigger struct {
+	HTTP  *HTTPTrigger  `json:"http,omitempty" yaml:"http,omitempty"`
+	Event *EventTrigger `json:"event,omitempty" yaml:"event,omitempty"`
+}
+
+type HTTPTrigger struct {
+	Path string `json:"path" yaml:"path"`
+	Auth string `json:"auth,omitempty" yaml:"auth,omitempty"`
+}
+
+type EventTrigger struct {
+	Subject string `json:"subject" yaml:"subject"`
+}
+
+type AgentResources struct {
+	CPU         string `json:"cpu,omitempty" yaml:"cpu,omitempty"`
+	Memory      string `json:"memory,omitempty" yaml:"memory,omitempty"`
+	Timeout     string `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Concurrency int    `json:"concurrency,omitempty" yaml:"concurrency,omitempty"`
+	GPU         int    `json:"gpu,omitempty" yaml:"gpu,omitempty"`
+}
+
+type AgentBindings struct {
+	Vector  []VectorBinding  `json:"vector,omitempty" yaml:"vector,omitempty"`
+	Storage []StorageBinding `json:"storage,omitempty" yaml:"storage,omitempty"`
+	Models  []ModelBinding   `json:"models,omitempty" yaml:"models,omitempty"`
+	Tools   []ToolBinding    `json:"tools,omitempty" yaml:"tools,omitempty"`
+}
+
+type VectorBinding struct {
+	Instance string `json:"instance" yaml:"instance"`
+	Access   string `json:"access" yaml:"access"`
+}
+
+type StorageBinding struct {
+	Bucket string `json:"bucket" yaml:"bucket"`
+	Access string `json:"access" yaml:"access"`
+}
+
+type ModelBinding struct {
+	Alias string `json:"alias" yaml:"alias"`
+}
+
+type ToolBinding struct {
+	Name     string `json:"name" yaml:"name"`
+	Approval string `json:"approval,omitempty" yaml:"approval,omitempty"`
+}
+
+type AgentEgress struct {
+	Allow []string `json:"allow" yaml:"allow"`
 }
 
 type FieldError struct {
@@ -268,19 +335,99 @@ func (d DatabaseInstance) Validate() error {
 
 func (f AgentFunctionSpec) Validate() error {
 	var errs ValidationErrors
-	if strings.TrimSpace(f.Runtime) == "" {
-		errs = errs.Add("spec.runtime", "is required")
+	if !runtimePattern.MatchString(f.Runtime) {
+		errs = errs.Add("spec.runtime", "must be a runtime identifier such as python3.12")
+	} else if f.Runtime != "python3.12" {
+		errs = errs.Add("spec.runtime", "must be python3.12 in the local Phase 1 runtime")
 	}
-	if strings.TrimSpace(f.Entrypoint) == "" {
-		errs = errs.Add("spec.entrypoint", "is required")
+	if !entrypointPattern.MatchString(f.Entrypoint) {
+		errs = errs.Add("spec.entrypoint", "must use the module:function form")
 	}
-	if f.Isolation != "sandbox" && f.Isolation != "microvm" {
-		errs = errs.Add("spec.isolation", "must be sandbox or microvm")
+	if f.Source != nil && (strings.TrimSpace(f.Source.Git) == "" || strings.TrimSpace(f.Source.Ref) == "") {
+		errs = errs.Add("spec.source", "git and ref are required when source is configured")
+	}
+	if len(f.Triggers) == 0 {
+		errs = errs.Add("spec.triggers", "must contain at least one HTTP or event trigger")
+	}
+	for i, trigger := range f.Triggers {
+		field := fmt.Sprintf("spec.triggers[%d]", i)
+		if (trigger.HTTP == nil) == (trigger.Event == nil) {
+			errs = errs.Add(field, "must contain exactly one HTTP or event trigger")
+			continue
+		}
+		if trigger.HTTP != nil {
+			if !strings.HasPrefix(trigger.HTTP.Path, "/") || strings.TrimSpace(trigger.HTTP.Path) == "/" {
+				errs = errs.Add(field+".http.path", "must be a non-root path beginning with /")
+			}
+			if trigger.HTTP.Auth != "" && trigger.HTTP.Auth != "none" && trigger.HTTP.Auth != "project-key" && trigger.HTTP.Auth != "session" {
+				errs = errs.Add(field+".http.auth", "must be none, project-key, or session")
+			}
+		}
+		if trigger.Event != nil && strings.TrimSpace(trigger.Event.Subject) == "" {
+			errs = errs.Add(field+".event.subject", "is required")
+		}
+	}
+	errs = validateAgentResources(errs, f.Resources)
+	if f.Isolation != "trusted" && f.Isolation != "sandbox" && f.Isolation != "gvisor" && f.Isolation != "microvm" {
+		errs = errs.Add("spec.isolation", "must be trusted, sandbox, gvisor, or microvm")
+	}
+	for i, binding := range f.Bindings.Vector {
+		errs = validateBindingAccess(errs, fmt.Sprintf("spec.bindings.vector[%d]", i), binding.Instance, binding.Access)
+	}
+	for i, binding := range f.Bindings.Storage {
+		errs = validateBindingAccess(errs, fmt.Sprintf("spec.bindings.storage[%d]", i), binding.Bucket, binding.Access)
+	}
+	for i, binding := range f.Bindings.Models {
+		if strings.TrimSpace(binding.Alias) == "" {
+			errs = errs.Add(fmt.Sprintf("spec.bindings.models[%d].alias", i), "is required")
+		}
+	}
+	for i, binding := range f.Bindings.Tools {
+		field := fmt.Sprintf("spec.bindings.tools[%d]", i)
+		if strings.TrimSpace(binding.Name) == "" {
+			errs = errs.Add(field+".name", "is required")
+		}
+		if binding.Approval != "" && binding.Approval != "none" && binding.Approval != "required" {
+			errs = errs.Add(field+".approval", "must be none or required")
+		}
+	}
+	for i, secret := range f.Secrets {
+		if !secretPattern.MatchString(secret) {
+			errs = errs.Add(fmt.Sprintf("spec.secrets[%d]", i), "must be an uppercase environment variable name")
+		}
+	}
+	if f.Egress != nil && f.Egress.Allow == nil {
+		errs = errs.Add("spec.egress.allow", "is required when egress is configured")
 	}
 	if len(errs) > 0 {
 		return errs
 	}
 	return nil
+}
+
+func validateAgentResources(errs ValidationErrors, resources AgentResources) ValidationErrors {
+	errs = validateQuantity(errs, "spec.resources.cpu", resources.CPU)
+	errs = validateQuantity(errs, "spec.resources.memory", resources.Memory)
+	if resources.Timeout != "" && !timeoutPattern.MatchString(resources.Timeout) {
+		errs = errs.Add("spec.resources.timeout", "must be a positive duration such as 300s")
+	}
+	if resources.Concurrency < 0 {
+		errs = errs.Add("spec.resources.concurrency", "must not be negative")
+	}
+	if resources.GPU < 0 {
+		errs = errs.Add("spec.resources.gpu", "must not be negative")
+	}
+	return errs
+}
+
+func validateBindingAccess(errs ValidationErrors, field, name, access string) ValidationErrors {
+	if strings.TrimSpace(name) == "" {
+		errs = errs.Add(field, "resource name is required")
+	}
+	if access != "read" && access != "read-write" {
+		errs = errs.Add(field+".access", "must be read or read-write")
+	}
+	return errs
 }
 
 func DecodeStrict(data []byte, dst any) error {

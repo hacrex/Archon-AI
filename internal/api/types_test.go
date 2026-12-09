@@ -62,3 +62,59 @@ func TestDecodeStrictRejectsUnknownFieldsAndTrailingData(t *testing.T) {
 		t.Fatal("expected trailing data error")
 	}
 }
+
+func TestAgentFunctionSpecValidation(t *testing.T) {
+	spec := AgentFunctionSpec{
+		Runtime:    "python3.12",
+		Entrypoint: "app:handle",
+		Source:     &AgentSource{Git: "https://git.example.com/org/support-agent", Ref: "main"},
+		Triggers: []AgentTrigger{
+			{HTTP: &HTTPTrigger{Path: "/chat", Auth: "project-key"}},
+			{Event: &EventTrigger{Subject: "storage.support-docs.created"}},
+		},
+		Resources: AgentResources{CPU: "1", Memory: "1Gi", Timeout: "300s", Concurrency: 10},
+		Isolation: "sandbox",
+		Bindings: AgentBindings{
+			Vector:  []VectorBinding{{Instance: "docs-index", Access: "read-write"}},
+			Storage: []StorageBinding{{Bucket: "support-docs", Access: "read"}},
+			Models:  []ModelBinding{{Alias: "chat-llm"}},
+			Tools:   []ToolBinding{{Name: "crm-lookup", Approval: "required"}},
+		},
+		Secrets: []string{"CRM_API_TOKEN"},
+		Egress:  &AgentEgress{Allow: []string{"api.crm.example.com"}},
+	}
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("expected valid agent manifest, got %v", err)
+	}
+}
+
+func TestAgentFunctionSpecValidationReportsSemanticFields(t *testing.T) {
+	spec := AgentFunctionSpec{
+		Runtime:    "node20",
+		Entrypoint: "not-an-entrypoint",
+		Triggers:   []AgentTrigger{{HTTP: &HTTPTrigger{Path: "chat", Auth: "admin"}}},
+		Resources:  AgentResources{CPU: "fast", Timeout: "0s", Concurrency: -1, GPU: -1},
+		Isolation:  "unknown",
+		Bindings: AgentBindings{
+			Vector: []VectorBinding{{Instance: "", Access: "write"}},
+			Models: []ModelBinding{{Alias: ""}},
+			Tools:  []ToolBinding{{Name: "", Approval: "manual"}},
+		},
+		Secrets: []string{"bad-secret"},
+	}
+	err := spec.Validate()
+	if err == nil {
+		t.Fatal("expected semantic validation errors")
+	}
+	message := err.Error()
+	for _, field := range []string{
+		"spec.runtime", "spec.entrypoint", "spec.triggers[0].http.path", "spec.resources.cpu",
+		"spec.resources.timeout", "spec.resources.concurrency", "spec.resources.gpu", "spec.isolation",
+		"spec.bindings.vector[0]", "spec.bindings.vector[0].access", "spec.bindings.models[0].alias",
+		"spec.bindings.tools[0].name", "spec.bindings.tools[0].approval", "spec.secrets[0]",
+	} {
+		if !strings.Contains(message, field) {
+			t.Errorf("error %q does not mention %s", message, field)
+		}
+	}
+}
