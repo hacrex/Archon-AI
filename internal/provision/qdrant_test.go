@@ -119,3 +119,60 @@ func TestQdrantRetryExhaustionIsBounded(t *testing.T) {
 		t.Fatalf("readyz calls = %d, want 3", readyzCalls)
 	}
 }
+
+func TestQdrantVectorBindingOperations(t *testing.T) {
+	instance := &api.DatabaseInstance{
+		Metadata: api.Metadata{Name: "docs-index", Project: "support-bot"},
+		Spec:     api.DatabaseSpec{Engine: "qdrant"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/collections/archon_support-bot_docs-index/points" && r.URL.Path != "/collections/archon_support-bot_docs-index/points/search" && r.URL.Path != "/collections/archon_support-bot_docs-index/points/delete" {
+			http.NotFound(w, r)
+			return
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/search"):
+			if payload["limit"] != float64(2) || payload["with_payload"] != true {
+				t.Fatalf("unexpected query payload: %#v", payload)
+			}
+			_, _ = w.Write([]byte(`{"result":[{"id":"doc-1","score":0.91,"payload":{"text":"hello"}}]}`))
+		case r.Method == http.MethodPut:
+			if len(payload["points"].([]any)) != 1 {
+				t.Fatalf("unexpected upsert payload: %#v", payload)
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/delete"):
+			if len(payload["points"].([]any)) != 2 {
+				t.Fatalf("unexpected delete payload: %#v", payload)
+			}
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+	qdrant, err := NewQdrant(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qdrant.BaseDelay = 0
+
+	hits, err := qdrant.Query(context.Background(), instance, []float64{0.1, 0.2}, 2)
+	if err != nil || len(hits) != 1 || hits[0].ID != "doc-1" || hits[0].Payload["text"] != "hello" {
+		t.Fatalf("query = %#v, err = %v", hits, err)
+	}
+	if err := qdrant.Upsert(context.Background(), instance, []VectorPoint{{ID: "doc-1", Vector: []float64{0.1, 0.2}}}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := qdrant.DeletePoints(context.Background(), instance, []string{"doc-1", "doc-2"}); err != nil {
+		t.Fatalf("delete points: %v", err)
+	}
+	if _, err := qdrant.Query(context.Background(), instance, nil, 2); err == nil {
+		t.Fatal("query accepted an empty vector")
+	}
+	if err := qdrant.Upsert(context.Background(), instance, nil); err == nil {
+		t.Fatal("upsert accepted no points")
+	}
+}

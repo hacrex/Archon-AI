@@ -96,7 +96,7 @@
 - [x] Make collection creation idempotent through Qdrant PUT semantics.
 - [x] Record `Pending`, `Ready`, `Degraded`, and `Failed` conditions.
 - [x] Add bounded retries and exponential backoff.
-- [ ] Add query/upsert/delete binding operations.
+- [x] Add query/upsert/delete binding operations.
 - [ ] Add Qdrant adapter conformance tests.
 - [x] Keep unsupported engines rejected in Phase 1 with typed errors.
 

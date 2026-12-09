@@ -26,6 +26,18 @@ type Qdrant struct {
 	MaxDelay      time.Duration
 }
 
+type VectorPoint struct {
+	ID      string         `json:"id"`
+	Vector  []float64      `json:"vector"`
+	Payload map[string]any `json:"payload,omitempty"`
+}
+
+type VectorHit struct {
+	ID      string         `json:"id"`
+	Score   float64        `json:"score"`
+	Payload map[string]any `json:"payload"`
+}
+
 func NewQdrant(baseURL string) (*Qdrant, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	parsed, err := url.Parse(baseURL)
@@ -80,6 +92,67 @@ func (q *Qdrant) Delete(ctx context.Context, instance *api.DatabaseInstance) err
 	return nil
 }
 
+func (q *Qdrant) Query(ctx context.Context, instance *api.DatabaseInstance, vector []float64, limit int) ([]VectorHit, error) {
+	if err := validateInstance(instance); err != nil {
+		return nil, err
+	}
+	if len(vector) == 0 {
+		return nil, errors.New("query vector is required")
+	}
+	if limit <= 0 {
+		return nil, errors.New("query limit must be positive")
+	}
+	payload := map[string]any{"vector": vector, "limit": limit, "with_payload": true}
+	status, body, err := q.request(ctx, http.MethodPost, collectionPath(instance)+"/points/search", payload)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("qdrant query returned %d: %s", status, trimBody(body))
+	}
+	var response struct {
+		Result []VectorHit `json:"result"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("decode qdrant query response: %w", err)
+	}
+	return response.Result, nil
+}
+
+func (q *Qdrant) Upsert(ctx context.Context, instance *api.DatabaseInstance, points []VectorPoint) error {
+	if err := validateInstance(instance); err != nil {
+		return err
+	}
+	if len(points) == 0 {
+		return errors.New("at least one vector point is required")
+	}
+	status, body, err := q.request(ctx, http.MethodPut, collectionPath(instance)+"/points", map[string]any{"points": points})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("qdrant upsert returned %d: %s", status, trimBody(body))
+	}
+	return nil
+}
+
+func (q *Qdrant) DeletePoints(ctx context.Context, instance *api.DatabaseInstance, ids []string) error {
+	if err := validateInstance(instance); err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return errors.New("at least one vector point ID is required")
+	}
+	status, body, err := q.request(ctx, http.MethodPost, collectionPath(instance)+"/points/delete", map[string]any{"points": ids})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("qdrant point delete returned %d: %s", status, trimBody(body))
+	}
+	return nil
+}
+
 func (q *Qdrant) Health(ctx context.Context) error {
 	status, body, err := q.request(ctx, http.MethodGet, "/readyz", nil)
 	if err != nil {
@@ -93,6 +166,20 @@ func (q *Qdrant) Health(ctx context.Context) error {
 
 func collectionName(instance *api.DatabaseInstance) string {
 	return "archon_" + instance.Metadata.Project + "_" + instance.Metadata.Name
+}
+
+func collectionPath(instance *api.DatabaseInstance) string {
+	return "/collections/" + url.PathEscape(collectionName(instance))
+}
+
+func validateInstance(instance *api.DatabaseInstance) error {
+	if instance == nil {
+		return errors.New("database instance is required")
+	}
+	if instance.Spec.Engine != "qdrant" {
+		return fmt.Errorf("unsupported provisioning engine: %s", instance.Spec.Engine)
+	}
+	return nil
 }
 
 func (q *Qdrant) request(ctx context.Context, method, path string, payload any) (int, []byte, error) {
