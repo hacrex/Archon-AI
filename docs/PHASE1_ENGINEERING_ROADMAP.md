@@ -173,7 +173,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E017** — Ensure startup failure cleans up child processes. _(todo.md:86)_
 - [x] **E018** — Keep local services loopback-only by default. _(todo.md:87)_
 - [x] **E019** — Add an end-to-end smoke test for startup and teardown. _(todo.md:88)_
-- [ ] **E020** — Add bounded retries and exponential backoff. _(todo.md:98)_
+- [x] **E020** — Add bounded retries and exponential backoff. _(todo.md:98)_
 - [ ] **E021** — Add query/upsert/delete binding operations. _(todo.md:99)_
 - [ ] **E022** — Add Qdrant adapter conformance tests. _(todo.md:100)_
 - [ ] **E023** — Finalize the agent manifest schema. _(todo.md:105)_

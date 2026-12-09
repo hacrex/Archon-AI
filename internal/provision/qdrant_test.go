@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hacrex/Archon-AI/internal/api"
 )
@@ -62,5 +63,59 @@ func TestQdrantDeleteTreatsMissingCollectionAsSuccess(t *testing.T) {
 	instance := &api.DatabaseInstance{Metadata: api.Metadata{Name: "docs-index", Project: "support-bot"}}
 	if err := qdrant.Delete(context.Background(), instance); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestQdrantRetriesTransientFailuresWithBackoff(t *testing.T) {
+	readyzCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/readyz" {
+			http.NotFound(w, r)
+			return
+		}
+		readyzCalls++
+		if readyzCalls < 3 {
+			http.Error(w, "warming up", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	qdrant, err := NewQdrant(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qdrant.BaseDelay = time.Millisecond
+	qdrant.MaxDelay = 2 * time.Millisecond
+	qdrant.MaxAttempts = 3
+	if err := qdrant.Health(context.Background()); err != nil {
+		t.Fatalf("Health() after transient failures: %v", err)
+	}
+	if readyzCalls != 3 {
+		t.Fatalf("readyz calls = %d, want 3", readyzCalls)
+	}
+}
+
+func TestQdrantRetryExhaustionIsBounded(t *testing.T) {
+	readyzCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		readyzCalls++
+		http.Error(w, "unavailable", http.StatusBadGateway)
+	}))
+	defer server.Close()
+
+	qdrant, err := NewQdrant(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qdrant.BaseDelay = time.Millisecond
+	qdrant.MaxDelay = time.Millisecond
+	qdrant.MaxAttempts = 3
+	if err := qdrant.Health(context.Background()); err == nil {
+		t.Fatal("Health() succeeded after retry exhaustion")
+	}
+	if readyzCalls != 3 {
+		t.Fatalf("readyz calls = %d, want 3", readyzCalls)
 	}
 }

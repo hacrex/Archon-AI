@@ -21,6 +21,9 @@ type Qdrant struct {
 	VectorSize    int
 	Distance      string
 	CollectionTTL time.Duration
+	MaxAttempts   int
+	BaseDelay     time.Duration
+	MaxDelay      time.Duration
 }
 
 func NewQdrant(baseURL string) (*Qdrant, error) {
@@ -30,10 +33,13 @@ func NewQdrant(baseURL string) (*Qdrant, error) {
 		return nil, fmt.Errorf("invalid qdrant URL: %q", baseURL)
 	}
 	return &Qdrant{
-		BaseURL:    baseURL,
-		Client:     &http.Client{Timeout: 10 * time.Second},
-		VectorSize: 384,
-		Distance:   "Cosine",
+		BaseURL:     baseURL,
+		Client:      &http.Client{Timeout: 10 * time.Second},
+		VectorSize:  384,
+		Distance:    "Cosine",
+		MaxAttempts: 3,
+		BaseDelay:   100 * time.Millisecond,
+		MaxDelay:    2 * time.Second,
 	}, nil
 }
 
@@ -90,19 +96,46 @@ func collectionName(instance *api.DatabaseInstance) string {
 }
 
 func (q *Qdrant) request(ctx context.Context, method, path string, payload any) (int, []byte, error) {
-	var body io.Reader
+	var encoded []byte
 	if payload != nil {
-		encoded, err := json.Marshal(payload)
+		var err error
+		encoded, err = json.Marshal(payload)
 		if err != nil {
 			return 0, nil, err
 		}
+	}
+	attempts := q.MaxAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	for attempt := 1; attempt <= attempts; attempt++ {
+		status, body, err := q.requestOnce(ctx, method, path, encoded, payload != nil)
+		if err == nil && !retryableStatus(status) {
+			return status, body, nil
+		}
+		if attempt == attempts {
+			return status, body, err
+		}
+		if err != nil && ctx.Err() != nil {
+			return 0, nil, ctx.Err()
+		}
+		if err := sleep(ctx, q.retryDelay(attempt)); err != nil {
+			return 0, nil, err
+		}
+	}
+	return 0, nil, errors.New("qdrant request attempts exhausted")
+}
+
+func (q *Qdrant) requestOnce(ctx context.Context, method, path string, encoded []byte, hasPayload bool) (int, []byte, error) {
+	var body io.Reader
+	if hasPayload {
 		body = strings.NewReader(string(encoded))
 	}
 	req, err := http.NewRequestWithContext(ctx, method, q.BaseURL+path, body)
 	if err != nil {
 		return 0, nil, err
 	}
-	if payload != nil {
+	if hasPayload {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := q.Client.Do(req)
@@ -112,6 +145,41 @@ func (q *Qdrant) request(ctx context.Context, method, path string, payload any) 
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode, data, err
+}
+
+func (q *Qdrant) retryDelay(attempt int) time.Duration {
+	delay := q.BaseDelay
+	if delay <= 0 {
+		return 0
+	}
+	for i := 1; i < attempt; i++ {
+		if q.MaxDelay > 0 && delay >= q.MaxDelay {
+			return q.MaxDelay
+		}
+		delay *= 2
+	}
+	if q.MaxDelay > 0 && delay > q.MaxDelay {
+		return q.MaxDelay
+	}
+	return delay
+}
+
+func retryableStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
+func sleep(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func trimBody(body []byte) string {
