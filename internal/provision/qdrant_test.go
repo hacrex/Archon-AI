@@ -12,14 +12,24 @@ import (
 	"github.com/hacrex/Archon-AI/internal/api"
 )
 
+var _ interface {
+	Ensure(context.Context, *api.DatabaseInstance) error
+	Delete(context.Context, *api.DatabaseInstance) error
+	Query(context.Context, *api.DatabaseInstance, []float64, int) ([]VectorHit, error)
+	Upsert(context.Context, *api.DatabaseInstance, []VectorPoint) error
+	DeletePoints(context.Context, *api.DatabaseInstance, []string) error
+} = (*Qdrant)(nil)
+
 func TestQdrantEnsureCreatesDeterministicCollection(t *testing.T) {
 	var gotPath string
+	putCalls := 0
 	var gotPayload map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/readyz":
 			w.WriteHeader(http.StatusOK)
 		case "/collections/archon_support-bot_docs-index":
+			putCalls++
 			gotPath = r.URL.Path
 			if err := json.NewDecoder(r.Body).Decode(&gotPayload); err != nil {
 				t.Fatal(err)
@@ -39,8 +49,14 @@ func TestQdrantEnsureCreatesDeterministicCollection(t *testing.T) {
 	if err := qdrant.Ensure(context.Background(), instance); err != nil {
 		t.Fatal(err)
 	}
+	if err := qdrant.Ensure(context.Background(), instance); err != nil {
+		t.Fatal(err)
+	}
 	if gotPath == "" || !strings.HasSuffix(gotPath, "archon_support-bot_docs-index") {
 		t.Fatalf("unexpected collection path: %s", gotPath)
+	}
+	if putCalls != 2 {
+		t.Fatalf("idempotent ensure calls = %d, want 2", putCalls)
 	}
 	if gotPayload["vectors"].(map[string]any)["size"] != float64(384) {
 		t.Fatalf("unexpected vector configuration: %#v", gotPayload)
@@ -174,5 +190,22 @@ func TestQdrantVectorBindingOperations(t *testing.T) {
 	}
 	if err := qdrant.Upsert(context.Background(), instance, nil); err == nil {
 		t.Fatal("upsert accepted no points")
+	}
+}
+
+func TestQdrantConformanceRejectsInvalidInputs(t *testing.T) {
+	qdrant, err := NewQdrant("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsupported := &api.DatabaseInstance{Spec: api.DatabaseSpec{Engine: "chroma"}}
+	if err := qdrant.Ensure(context.Background(), unsupported); err == nil {
+		t.Fatal("Ensure accepted an unsupported engine")
+	}
+	if _, err := qdrant.Query(context.Background(), unsupported, []float64{1}, 1); err == nil {
+		t.Fatal("Query accepted an unsupported engine")
+	}
+	if _, err := NewQdrant("not-a-url"); err == nil {
+		t.Fatal("NewQdrant accepted an invalid URL")
 	}
 }

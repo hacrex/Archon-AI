@@ -97,7 +97,7 @@
 - [x] Record `Pending`, `Ready`, `Degraded`, and `Failed` conditions.
 - [x] Add bounded retries and exponential backoff.
 - [x] Add query/upsert/delete binding operations.
-- [ ] Add Qdrant adapter conformance tests.
+- [x] Add Qdrant adapter conformance tests.
 - [x] Keep unsupported engines rejected in Phase 1 with typed errors.
 
 ## 5. Python agent runtime
