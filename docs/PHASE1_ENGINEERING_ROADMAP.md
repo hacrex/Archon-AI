@@ -176,7 +176,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E020** — Add bounded retries and exponential backoff. _(todo.md:98)_
 - [x] **E021** — Add query/upsert/delete binding operations. _(todo.md:99)_
 - [x] **E022** — Add Qdrant adapter conformance tests. _(todo.md:100)_
-- [ ] **E023** — Finalize the agent manifest schema. _(todo.md:105)_
+- [x] **E023** — Finalize the agent manifest schema. _(todo.md:105)_
 - [ ] **E024** — Validate runtime, entrypoint, resources, triggers, and bindings. _(todo.md:106)_
 - [ ] **E025** — Implement local trusted-subprocess execution. _(todo.md:107)_
 - [ ] **E026** — Temporary working directory. _(todo.md:108)_

@@ -406,7 +406,10 @@ The SDK stops when it receives `data: [DONE]`. Provider errors and malformed str
 
 ## 8. Agent manifest and runtime boundary
 
-The example manifest is at `examples/support-agent/agent.yaml`. It documents the intended runtime contract:
+The example manifest is at `examples/support-agent/agent.yaml`. Its versioned
+machine-readable contract is
+[`api/v1/agent-function.schema.json`](../api/v1/agent-function.schema.json).
+The schema documents the intended runtime contract:
 
 - runtime and entrypoint
 - HTTP and event triggers
@@ -415,7 +418,13 @@ The example manifest is at `examples/support-agent/agent.yaml`. It documents the
 - secrets and egress policy
 - isolation mode
 
-The manifest is documentation for the planned agent runtime at this stage. The current local SDK provides HTTP bindings, but the repository does not yet provide a trusted subprocess runner, gVisor isolation, microVM isolation, or a complete deploy/invoke CLI. Do not describe this development setup as a security sandbox.
+The manifest is documentation for the planned agent runtime at this stage. The
+current local SDK provides HTTP bindings, but the repository does not yet
+provide a trusted subprocess runner, gVisor isolation, microVM isolation, or a
+complete deploy/invoke CLI. Do not describe this development setup as a
+security sandbox. Manifest validation and execution remain separate concerns:
+the schema defines shape and field values, while the runtime must enforce the
+trusted-code boundary and supported isolation modes.
 
 ## 9. Testing agents and bindings
 

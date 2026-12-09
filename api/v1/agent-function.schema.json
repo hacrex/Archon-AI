@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://archon.dev/schema/v1/agent-function.json",
+  "title": "Archon AI AgentFunction",
+  "description": "Declarative contract for an Archon AI agent function. Execution isolation and deployment support are implementation-specific.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": { "const": "archon.dev/v1" },
+    "kind": { "const": "AgentFunction" },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "project"],
+      "properties": {
+        "name": { "$ref": "#/$defs/dnsName" },
+        "project": { "$ref": "#/$defs/dnsName" },
+        "labels": { "$ref": "#/$defs/stringMap" },
+        "annotations": { "$ref": "#/$defs/stringMap" }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "entrypoint"],
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._-]*$",
+          "description": "Runtime identifier, for example python3.12."
+        },
+        "entrypoint": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*:[A-Za-z_][A-Za-z0-9_.-]*$",
+          "description": "Importable module:function entrypoint."
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["git", "ref"],
+          "properties": {
+            "git": { "type": "string", "format": "uri", "pattern": "^https?://" },
+            "ref": { "type": "string", "minLength": 1 }
+          }
+        },
+        "triggers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "properties": {
+              "http": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                  "path": { "type": "string", "pattern": "^/" },
+                  "auth": { "type": "string", "enum": ["none", "project-key", "session"] }
+                }
+              },
+              "event": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["subject"],
+                "properties": {
+                  "subject": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "anyOf": [{ "required": ["http"] }, { "required": ["event"] }]
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": { "$ref": "#/$defs/quantity" },
+            "memory": { "$ref": "#/$defs/quantity" },
+            "timeout": { "type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$" },
+            "concurrency": { "type": "integer", "minimum": 1 },
+            "gpu": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "isolation": { "type": "string", "enum": ["trusted", "sandbox", "gvisor", "microvm"] },
+        "bindings": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "vector": { "$ref": "#/$defs/vectorBindings" },
+            "storage": { "$ref": "#/$defs/storageBindings" },
+            "models": { "$ref": "#/$defs/modelBindings" },
+            "tools": { "$ref": "#/$defs/toolBindings" }
+          }
+        },
+        "secrets": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }
+        },
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["allow"],
+          "properties": {
+            "allow": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "dnsName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "quantity": {
+      "type": "string",
+      "pattern": "^[0-9]+([.][0-9]+)?([a-zA-Z]+)?$"
+    },
+    "vectorBindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["instance", "access"],
+        "properties": {
+          "instance": { "$ref": "#/$defs/dnsName" },
+          "access": { "type": "string", "enum": ["read", "read-write"] }
+        }
+      }
+    },
+    "storageBindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bucket", "access"],
+        "properties": {
+          "bucket": { "$ref": "#/$defs/dnsName" },
+          "access": { "type": "string", "enum": ["read", "read-write"] }
+        }
+      }
+    },
+    "modelBindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["alias"],
+        "properties": { "alias": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "toolBindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "approval": { "type": "string", "enum": ["none", "required"] }
+        }
+      }
+    }
+  }
+}

@@ -102,7 +102,7 @@
 
 ## 5. Python agent runtime
 
-- [ ] Finalize the agent manifest schema.
+- [x] Finalize the agent manifest schema.
 - [ ] Validate runtime, entrypoint, resources, triggers, and bindings.
 - [ ] Implement local trusted-subprocess execution.
   - [ ] Temporary working directory.
