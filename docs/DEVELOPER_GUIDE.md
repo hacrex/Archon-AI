@@ -419,12 +419,20 @@ The schema documents the intended runtime contract:
 - isolation mode
 
 The manifest is documentation for the planned agent runtime at this stage. The
-current local SDK provides HTTP bindings, but the repository does not yet
-provide a trusted subprocess runner, gVisor isolation, microVM isolation, or a
-complete deploy/invoke CLI. Do not describe this development setup as a
+current local SDK provides HTTP bindings, and the repository now includes a
+trusted subprocess runner. It does not provide gVisor isolation, microVM
+isolation, or a complete deploy/invoke CLI. Do not describe this development setup as a
 security sandbox. Manifest validation and execution remain separate concerns:
 the schema defines shape and field values, while the runtime must enforce the
 trusted-code boundary and supported isolation modes.
+
+The first local execution primitive is `internal/agent`. It launches the
+configured Python executable, imports the manifest's `module:function`
+entrypoint, sends one JSON request as `req.json`, and decodes one JSON response
+from stdout. The process currently inherits the developer environment and runs
+with the host's normal privileges. It is trusted local developer execution,
+not a security sandbox; environment filtering, temporary-directory isolation,
+request IDs, and user-facing warning text are separate follow-up checkpoints.
 
 ## 9. Testing agents and bindings
 

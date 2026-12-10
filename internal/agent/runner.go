@@ -1,0 +1,152 @@
+// Package agent runs trusted local AgentFunction subprocesses.
+//
+// This package is intentionally not a security sandbox. It executes developer-
+// supplied Python code with the same host privileges as the Archon process.
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+const pythonBootstrap = `import asyncio
+import importlib
+import json
+import sys
+
+
+def main():
+    entrypoint = sys.argv[1]
+    module_name, function_name = entrypoint.split(":", 1)
+    handler = getattr(importlib.import_module(module_name), function_name)
+    value = json.load(sys.stdin)
+
+    class Request:
+        def __init__(self, payload):
+            self.json = payload
+
+    result = handler(Request(value))
+    if hasattr(result, "__await__"):
+        result = asyncio.run(result)
+    if hasattr(result, "__aiter__"):
+        raise TypeError("streaming responses are not supported by this runner yet")
+    json.dump(result, sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
+
+
+if __name__ == "__main__":
+    main()
+`
+
+// Request is the JSON payload delivered to an agent handler's req.json.
+type Request struct {
+	Payload any
+}
+
+// Result is a successful structured agent response.
+type Result struct {
+	Payload any
+	Stdout  string
+	Stderr  string
+}
+
+// Error reports a failed subprocess invocation while preserving captured output.
+type Error struct {
+	Kind   string
+	Detail string
+	Stderr string
+	Cause  error
+}
+
+func (e *Error) Error() string {
+	message := e.Kind + ": " + e.Detail
+	if e.Stderr != "" {
+		message += ": " + strings.TrimSpace(e.Stderr)
+	}
+	if e.Cause != nil {
+		message += ": " + e.Cause.Error()
+	}
+	return message
+}
+
+func (e *Error) Unwrap() error { return e.Cause }
+
+// Config controls one trusted local invocation.
+type Config struct {
+	Python     string
+	SourceDir  string
+	Entrypoint string
+	Env        []string
+}
+
+// Run invokes one trusted Python handler and decodes its JSON response.
+func Run(ctx context.Context, config Config, request Request) (Result, error) {
+	python := config.Python
+	if python == "" {
+		python = "python3"
+	}
+	if strings.TrimSpace(config.SourceDir) == "" {
+		return Result{}, &Error{Kind: "configuration_error", Detail: "source directory is required"}
+	}
+	absoluteSource, err := filepath.Abs(config.SourceDir)
+	if err != nil {
+		return Result{}, &Error{Kind: "configuration_error", Detail: "resolve source directory", Cause: err}
+	}
+	info, err := os.Stat(absoluteSource)
+	if err != nil {
+		return Result{}, &Error{Kind: "configuration_error", Detail: "inspect source directory", Cause: err}
+	}
+	if !info.IsDir() {
+		return Result{}, &Error{Kind: "configuration_error", Detail: "source directory is not a directory"}
+	}
+	if !strings.Contains(config.Entrypoint, ":") {
+		return Result{}, &Error{Kind: "configuration_error", Detail: "entrypoint must use module:function form"}
+	}
+
+	input, err := json.Marshal(request.Payload)
+	if err != nil {
+		return Result{}, &Error{Kind: "request_error", Detail: "encode request", Cause: err}
+	}
+	command := exec.CommandContext(ctx, python, "-c", pythonBootstrap, config.Entrypoint)
+	command.Dir = absoluteSource
+	command.Stdin = bytes.NewReader(input)
+	command.Env = append(os.Environ(), config.Env...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		kind := "process_error"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			kind = "timeout"
+		} else if errors.Is(ctx.Err(), context.Canceled) {
+			kind = "canceled"
+		} else if exitErr := new(exec.ExitError); errors.As(err, &exitErr) {
+			kind = "crash"
+		}
+		return Result{Stdout: stdout.String(), Stderr: stderr.String()}, &Error{Kind: kind, Detail: "agent subprocess failed", Stderr: stderr.String(), Cause: err}
+	}
+
+	var payload any
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &payload); err != nil {
+		return Result{Stdout: stdout.String(), Stderr: stderr.String()}, &Error{Kind: "malformed_response", Detail: "agent stdout was not one JSON value", Stderr: stderr.String(), Cause: err}
+	}
+	return Result{Payload: payload, Stdout: stdout.String(), Stderr: stderr.String()}, nil
+}
+
+// Validate checks the executable configuration without starting a process.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.SourceDir) == "" {
+		return fmt.Errorf("source directory is required")
+	}
+	if strings.Count(c.Entrypoint, ":") != 1 {
+		return fmt.Errorf("entrypoint must use module:function form")
+	}
+	return nil
+}

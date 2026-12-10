@@ -104,7 +104,7 @@
 
 - [x] Finalize the agent manifest schema.
 - [x] Validate runtime, entrypoint, resources, triggers, and bindings.
-- [ ] Implement local trusted-subprocess execution.
+- [x] Implement local trusted-subprocess execution.
   - [ ] Temporary working directory.
   - [ ] Environment-variable allowlist.
   - [ ] Configurable timeout.

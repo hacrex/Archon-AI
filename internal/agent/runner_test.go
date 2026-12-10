@@ -1,0 +1,84 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func writeHandler(t *testing.T, source, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(source, "app.py"), []byte("def handle(req):\n"+body+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunInvokesPythonHandlerAndDecodesJSON(t *testing.T) {
+	source := t.TempDir()
+	writeHandler(t, source, "    return {'answer': req.json['message']}")
+
+	result, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle"}, Request{Payload: map[string]any{"message": "hello"}})
+	if err != nil {
+		t.Fatalf("expected successful invocation, got %v", err)
+	}
+	payload, ok := result.Payload.(map[string]any)
+	if !ok || payload["answer"] != "hello" {
+		t.Fatalf("unexpected result %#v", result.Payload)
+	}
+}
+
+func TestRunReportsCrashAndStderr(t *testing.T) {
+	source := t.TempDir()
+	writeHandler(t, source, "    raise RuntimeError('boom')")
+
+	_, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle"}, Request{Payload: map[string]any{}})
+	var runtimeErr *Error
+	if !errors.As(err, &runtimeErr) || runtimeErr.Kind != "crash" {
+		t.Fatalf("expected crash error, got %v", err)
+	}
+	if runtimeErr.Stderr == "" || runtimeErr.Error() == "" {
+		t.Fatalf("expected captured stderr, got %#v", runtimeErr)
+	}
+}
+
+func TestRunReportsMalformedResponse(t *testing.T) {
+	source := t.TempDir()
+	writeHandler(t, source, "    return {'value': object()}")
+
+	_, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle"}, Request{Payload: map[string]any{}})
+	var runtimeErr *Error
+	if !errors.As(err, &runtimeErr) || runtimeErr.Kind != "crash" {
+		t.Fatalf("expected serialization crash, got %v", err)
+	}
+
+	writeHandler(t, source, "    print('not-json')\n    return {'ok': True}")
+	_, err = Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle"}, Request{Payload: map[string]any{}})
+	if !errors.As(err, &runtimeErr) || runtimeErr.Kind != "malformed_response" {
+		t.Fatalf("expected malformed response, got %v", err)
+	}
+}
+
+func TestRunHonorsContextCancellation(t *testing.T) {
+	source := t.TempDir()
+	writeHandler(t, source, "    import time\n    time.sleep(5)\n    return {'ok': True}")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := Run(ctx, Config{SourceDir: source, Entrypoint: "app:handle"}, Request{Payload: map[string]any{}})
+	var runtimeErr *Error
+	if !errors.As(err, &runtimeErr) || runtimeErr.Kind != "timeout" {
+		t.Fatalf("expected timeout error, got %v", err)
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	if err := (Config{SourceDir: "/tmp", Entrypoint: "app:handle"}).Validate(); err != nil {
+		t.Fatalf("expected valid config, got %v", err)
+	}
+	if err := (Config{SourceDir: "/tmp", Entrypoint: "bad"}).Validate(); err == nil {
+		t.Fatal("expected invalid entrypoint")
+	}
+}

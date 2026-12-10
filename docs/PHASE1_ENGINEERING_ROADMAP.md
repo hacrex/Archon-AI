@@ -178,7 +178,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E022** — Add Qdrant adapter conformance tests. _(todo.md:100)_
 - [x] **E023** — Finalize the agent manifest schema. _(todo.md:105)_
 - [x] **E024** — Validate runtime, entrypoint, resources, triggers, and bindings. _(todo.md:106)_
-- [ ] **E025** — Implement local trusted-subprocess execution. _(todo.md:107)_
+- [x] **E025** — Implement local trusted-subprocess execution. _(todo.md:107)_
 - [ ] **E026** — Temporary working directory. _(todo.md:108)_
 - [ ] **E027** — Environment-variable allowlist. _(todo.md:109)_
 - [ ] **E028** — Configurable timeout. _(todo.md:110)_
