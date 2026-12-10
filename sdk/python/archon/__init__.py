@@ -26,6 +26,19 @@ class SDKError(RuntimeError):
     """Raised when a runtime binding cannot complete an HTTP request."""
 
 
+@dataclass(frozen=True)
+class RequestContext:
+    """Request metadata injected by the local agent runtime."""
+
+    request_id: str = ""
+
+
+def request_context() -> RequestContext:
+    """Return the current invocation context without exposing host state."""
+
+    return RequestContext(request_id=os.environ.get("ARCHON_REQUEST_ID", ""))
+
+
 @dataclass
 class VectorHit:
     id: Any

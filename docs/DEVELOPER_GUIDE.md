@@ -253,6 +253,7 @@ The SDK reads connection details from environment variables. These values should
 | `ARCHON_API_URL` | Archon control-plane or runtime gateway base URL |
 | `ARCHON_API_TOKEN` | Bearer token sent to Archon HTTP endpoints |
 | `ARCHON_PROJECT` | Project name for project-scoped API vector bindings |
+| `ARCHON_REQUEST_ID` | Request identifier propagated by the local agent runner |
 | `ARCHON_VECTOR_URL` | Text-capable vector binding gateway |
 | `ARCHON_QDRANT_URL` | Direct Qdrant HTTP URL for vector-based searches |
 | `ARCHON_LLM_URL` | OpenAI-compatible model gateway base URL |
@@ -261,6 +262,15 @@ The SDK reads connection details from environment variables. These values should
 | `OPENAI_API_KEY` | Fallback model API key |
 
 The SDK does not silently guess credentials. If no vector binding endpoint is configured, vector calls fail with a useful `SDKError`.
+
+Handlers can read the current request identifier without accessing host
+environment state directly:
+
+```python
+from archon import request_context
+
+request_id = request_context().request_id
+```
 
 ### 6.2 Text-capable vector gateway
 
@@ -403,6 +413,10 @@ async for event in stream:
 ```
 
 The SDK stops when it receives `data: [DONE]`. Provider errors and malformed stream JSON are raised as `SDKError`.
+
+The local subprocess runner buffers an async stream into a structured JSON
+array until the CLI streaming transport is available. The SDK still exposes
+provider SSE events individually for gateway callers.
 
 ## 8. Agent manifest and runtime boundary
 

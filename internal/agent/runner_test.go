@@ -80,6 +80,50 @@ func TestRunUsesEnvironmentAllowlist(t *testing.T) {
 	}
 }
 
+func TestRunPropagatesRequestIDAndTrustedWarning(t *testing.T) {
+	source := t.TempDir()
+	writeHandler(t, source, "    import os\n    return {'request_id': os.getenv('ARCHON_REQUEST_ID')}")
+
+	result, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle"}, Request{RequestID: "req-123", Payload: map[string]any{}})
+	if err != nil {
+		t.Fatalf("expected successful invocation, got %v", err)
+	}
+	payload := result.Payload.(map[string]any)
+	if payload["request_id"] != "req-123" || result.RequestID != "req-123" {
+		t.Fatalf("request ID was not propagated: payload=%#v result=%#v", payload, result)
+	}
+	if result.Warning != TrustedExecutionWarning {
+		t.Fatalf("missing trusted execution warning: %q", result.Warning)
+	}
+}
+
+func TestRunUsesConfigurableTimeout(t *testing.T) {
+	source := t.TempDir()
+	writeHandler(t, source, "    import time\n    time.sleep(5)\n    return {'ok': True}")
+
+	_, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle", Timeout: 50 * time.Millisecond}, Request{})
+	var runtimeErr *Error
+	if !errors.As(err, &runtimeErr) || runtimeErr.Kind != "timeout" {
+		t.Fatalf("expected configured timeout error, got %v", err)
+	}
+}
+
+func TestRunBuffersAsyncStreamResponse(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "app.py"), []byte("async def handle(req):\n    async def stream():\n        yield {'token': 'a'}\n        yield {'token': 'b'}\n    return stream()\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle"}, Request{})
+	if err != nil {
+		t.Fatalf("expected buffered stream response, got %v", err)
+	}
+	values, ok := result.Payload.([]any)
+	if !ok || len(values) != 2 {
+		t.Fatalf("unexpected stream response %#v", result.Payload)
+	}
+}
+
 func TestRunReportsCrashAndStderr(t *testing.T) {
 	source := t.TempDir()
 	writeHandler(t, source, "    raise RuntimeError('boom')")

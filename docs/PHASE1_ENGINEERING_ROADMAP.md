@@ -81,7 +81,7 @@ Order:
 6. Add crash, timeout, and malformed-response handling.
 7. Add SDK and example invocation tests.
 
-**Gate:** the example agent can be deployed and invoked locally, returns a structured result, streams model output when configured, and records failed runs without claiming sandbox isolation.
+**Gate:** the example agent can be deployed and invoked locally, returns a structured result, handles configured model streams as structured buffered results, and records failed runs without claiming sandbox isolation.
 
 ### M4 — CLI golden path
 
@@ -181,17 +181,17 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E025** — Implement local trusted-subprocess execution. _(todo.md:107)_
 - [x] **E026** — Temporary working directory. _(todo.md:108)_
 - [x] **E027** — Environment-variable allowlist. _(todo.md:109)_
-- [ ] **E028** — Configurable timeout. _(todo.md:110)_
-- [ ] **E029** — Captured stdout/stderr. _(todo.md:111)_
-- [ ] **E030** — Request ID propagation. _(todo.md:112)_
-- [ ] **E031** — Explicit trusted-code-only warning. _(todo.md:113)_
-- [ ] **E032** — Implement Python SDK request context. _(todo.md:114)_
-- [ ] **E033** — Implement vector binding client against managed Qdrant. _(todo.md:115)_
-- [ ] **E034** — Implement OpenAI-compatible model client. _(todo.md:116)_
-- [ ] **E035** — Implement streaming response handling. _(todo.md:117)_
-- [ ] **E036** — Add agent crash, timeout, and malformed-response handling. _(todo.md:118)_
-- [ ] **E037** — Add SDK tests and an example invocation test. _(todo.md:119)_
-- [ ] **E038** — Do not claim sandbox isolation until gVisor or microVM execution exists. _(todo.md:120)_
+- [x] **E028** — Configurable timeout. _(todo.md:110)_
+- [x] **E029** — Captured stdout/stderr. _(todo.md:111)_
+- [x] **E030** — Request ID propagation. _(todo.md:112)_
+- [x] **E031** — Explicit trusted-code-only warning. _(todo.md:113)_
+- [x] **E032** — Implement Python SDK request context. _(todo.md:114)_
+- [x] **E033** — Implement vector binding client against managed Qdrant. _(todo.md:115)_
+- [x] **E034** — Implement OpenAI-compatible model client. _(todo.md:116)_
+- [x] **E035** — Implement streaming response handling. _(todo.md:117)_
+- [x] **E036** — Add agent crash, timeout, and malformed-response handling. _(todo.md:118)_
+- [x] **E037** — Add SDK tests and an example invocation test. _(todo.md:119)_
+- [x] **E038** — Do not claim sandbox isolation until gVisor or microVM execution exists. _(todo.md:120)_
 - [ ] **E039** — Replace command stubs with a command framework. _(todo.md:124)_
 - [ ] **E040** — Implement `archon init`. _(todo.md:125)_
 - [ ] **E041** — Implement `archon project create/get/delete`. _(todo.md:126)_

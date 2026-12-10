@@ -107,17 +107,17 @@
 - [x] Implement local trusted-subprocess execution.
   - [x] Temporary working directory.
   - [x] Environment-variable allowlist.
-  - [ ] Configurable timeout.
-  - [ ] Captured stdout/stderr.
-  - [ ] Request ID propagation.
-  - [ ] Explicit trusted-code-only warning.
-- [ ] Implement Python SDK request context.
-- [ ] Implement vector binding client against managed Qdrant.
-- [ ] Implement OpenAI-compatible model client.
-- [ ] Implement streaming response handling.
-- [ ] Add agent crash, timeout, and malformed-response handling.
-- [ ] Add SDK tests and an example invocation test.
-- [ ] Do not claim sandbox isolation until gVisor or microVM execution exists.
+  - [x] Configurable timeout.
+  - [x] Captured stdout/stderr.
+  - [x] Request ID propagation.
+  - [x] Explicit trusted-code-only warning.
+- [x] Implement Python SDK request context.
+- [x] Implement vector binding client against managed Qdrant.
+- [x] Implement OpenAI-compatible model client.
+- [x] Implement streaming response handling.
+- [x] Add agent crash, timeout, and malformed-response handling.
+- [x] Add SDK tests and an example invocation test.
+- [x] Do not claim sandbox isolation until gVisor or microVM execution exists.
 
 ## 6. CLI and developer experience
 

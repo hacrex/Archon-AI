@@ -1,4 +1,5 @@
 import asyncio
+import importlib.util
 import json
 import os
 import sys
@@ -9,7 +10,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from archon import SDKError, llm, vector
+from archon import SDKError, llm, request_context, vector
 
 
 class BindingHandler(BaseHTTPRequestHandler):
@@ -105,6 +106,36 @@ class SDKBindingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         os.environ["ARCHON_VECTOR_URL"] = self.base_url
         with self.assertRaises(ValueError):
             await vector("docs-index").query("hello", top_k=0)
+
+    async def test_request_context_reads_runner_request_id(self):
+        os.environ["ARCHON_REQUEST_ID"] = "req-sdk-123"
+        self.assertEqual(request_context().request_id, "req-sdk-123")
+
+
+class SupportAgentExampleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_support_agent_handler_invocation(self):
+        import archon
+
+        class FakeVector:
+            async def query(self, text, top_k):
+                return [type("Hit", (), {"payload": {"text": text}})()]
+
+        class FakeLLM:
+            async def chat(self, messages, stream=False):
+                return {"choices": [{"message": {"content": messages[-1]["content"]}}]}
+
+        original_vector, original_llm = archon.vector, archon.llm
+        archon.vector = lambda _instance: FakeVector()
+        archon.llm = lambda _alias: FakeLLM()
+        try:
+            path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "examples", "support-agent", "app.py")
+            spec = importlib.util.spec_from_file_location("support_agent_example", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            result = await module.handle(type("Request", (), {"json": {"message": "hello"}})())
+            self.assertEqual(result["choices"][0]["message"]["content"], "hello")
+        finally:
+            archon.vector, archon.llm = original_vector, original_llm
 
 
 if __name__ == "__main__":

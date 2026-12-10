@@ -14,7 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+const TrustedExecutionWarning = "WARNING: this agent runs as trusted local developer code, not in a security sandbox. Do not run untrusted source."
 
 const pythonBootstrap = `import asyncio
 import importlib
@@ -31,12 +34,20 @@ def main():
     class Request:
         def __init__(self, payload):
             self.json = payload
+            self.request_id = __import__("os").environ.get("ARCHON_REQUEST_ID", "")
+            try:
+                from archon import request_context
+                self.context = request_context()
+            except ImportError:
+                self.context = None
 
     result = handler(Request(value))
     if hasattr(result, "__await__"):
         result = asyncio.run(result)
     if hasattr(result, "__aiter__"):
-        raise TypeError("streaming responses are not supported by this runner yet")
+        async def collect(stream):
+            return [item async for item in stream]
+        result = asyncio.run(collect(result))
     json.dump(result, sys.stdout, separators=(",", ":"))
     sys.stdout.write("\n")
 
@@ -47,14 +58,17 @@ if __name__ == "__main__":
 
 // Request is the JSON payload delivered to an agent handler's req.json.
 type Request struct {
-	Payload any
+	Payload   any
+	RequestID string
 }
 
 // Result is a successful structured agent response.
 type Result struct {
-	Payload any
-	Stdout  string
-	Stderr  string
+	Payload   any
+	Stdout    string
+	Stderr    string
+	RequestID string
+	Warning   string
 }
 
 // Error reports a failed subprocess invocation while preserving captured output.
@@ -85,6 +99,7 @@ type Config struct {
 	Entrypoint   string
 	EnvAllowlist []string
 	Env          []string
+	Timeout      time.Duration
 }
 
 var defaultEnvAllowlist = []string{
@@ -100,6 +115,11 @@ var defaultEnvAllowlist = []string{
 
 // Run invokes one trusted Python handler and decodes its JSON response.
 func Run(ctx context.Context, config Config, request Request) (Result, error) {
+	if config.Timeout <= 0 {
+		config.Timeout = 30 * time.Second
+	}
+	runCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+	defer cancel()
 	python := config.Python
 	if python == "" {
 		python = "python3"
@@ -131,33 +151,33 @@ func Run(ctx context.Context, config Config, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, &Error{Kind: "request_error", Detail: "encode request", Cause: err}
 	}
-	command := exec.CommandContext(ctx, python, "-c", pythonBootstrap, config.Entrypoint)
+	command := exec.CommandContext(runCtx, python, "-c", pythonBootstrap, config.Entrypoint)
 	command.Dir = workingDir
 	command.Stdin = bytes.NewReader(input)
-	command.Env = buildEnvironment(absoluteSource, config.EnvAllowlist, config.Env)
+	command.Env = buildEnvironment(absoluteSource, config.EnvAllowlist, config.Env, request.RequestID)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
 		kind := "process_error"
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			kind = "timeout"
-		} else if errors.Is(ctx.Err(), context.Canceled) {
+		} else if errors.Is(runCtx.Err(), context.Canceled) {
 			kind = "canceled"
 		} else if exitErr := new(exec.ExitError); errors.As(err, &exitErr) {
 			kind = "crash"
 		}
-		return Result{Stdout: stdout.String(), Stderr: stderr.String()}, &Error{Kind: kind, Detail: "agent subprocess failed", Stderr: stderr.String(), Cause: err}
+		return Result{Stdout: stdout.String(), Stderr: stderr.String(), RequestID: request.RequestID, Warning: TrustedExecutionWarning}, &Error{Kind: kind, Detail: "agent subprocess failed", Stderr: stderr.String(), Cause: err}
 	}
 
 	var payload any
 	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &payload); err != nil {
-		return Result{Stdout: stdout.String(), Stderr: stderr.String()}, &Error{Kind: "malformed_response", Detail: "agent stdout was not one JSON value", Stderr: stderr.String(), Cause: err}
+		return Result{Stdout: stdout.String(), Stderr: stderr.String(), RequestID: request.RequestID, Warning: TrustedExecutionWarning}, &Error{Kind: "malformed_response", Detail: "agent stdout was not one JSON value", Stderr: stderr.String(), Cause: err}
 	}
-	return Result{Payload: payload, Stdout: stdout.String(), Stderr: stderr.String()}, nil
+	return Result{Payload: payload, Stdout: stdout.String(), Stderr: stderr.String(), RequestID: request.RequestID, Warning: TrustedExecutionWarning}, nil
 }
 
-func buildEnvironment(sourceDir string, allowlist, explicit []string) []string {
+func buildEnvironment(sourceDir string, allowlist, explicit []string, requestID string) []string {
 	if len(allowlist) == 0 {
 		allowlist = defaultEnvAllowlist
 	}
@@ -165,7 +185,7 @@ func buildEnvironment(sourceDir string, allowlist, explicit []string) []string {
 	for _, name := range allowlist {
 		allowed[name] = struct{}{}
 	}
-	result := []string{"PYTHONPATH=" + sourceDir}
+	result := []string{"PYTHONPATH=" + sourceDir, "ARCHON_REQUEST_ID=" + requestID}
 	for _, entry := range os.Environ() {
 		name, _, ok := strings.Cut(entry, "=")
 		if ok {
