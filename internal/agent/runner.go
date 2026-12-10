@@ -109,15 +109,20 @@ func Run(ctx context.Context, config Config, request Request) (Result, error) {
 	if !strings.Contains(config.Entrypoint, ":") {
 		return Result{}, &Error{Kind: "configuration_error", Detail: "entrypoint must use module:function form"}
 	}
+	workingDir, err := os.MkdirTemp("", "archon-agent-")
+	if err != nil {
+		return Result{}, &Error{Kind: "runtime_error", Detail: "create temporary working directory", Cause: err}
+	}
+	defer os.RemoveAll(workingDir)
 
 	input, err := json.Marshal(request.Payload)
 	if err != nil {
 		return Result{}, &Error{Kind: "request_error", Detail: "encode request", Cause: err}
 	}
 	command := exec.CommandContext(ctx, python, "-c", pythonBootstrap, config.Entrypoint)
-	command.Dir = absoluteSource
+	command.Dir = workingDir
 	command.Stdin = bytes.NewReader(input)
-	command.Env = append(os.Environ(), config.Env...)
+	command.Env = append(append(os.Environ(), "PYTHONPATH="+absoluteSource), config.Env...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr

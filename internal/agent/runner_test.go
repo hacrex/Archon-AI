@@ -30,6 +30,30 @@ func TestRunInvokesPythonHandlerAndDecodesJSON(t *testing.T) {
 	}
 }
 
+func TestRunUsesDisposableWorkingDirectory(t *testing.T) {
+	source := t.TempDir()
+	writeHandler(t, source, "    import os\n    marker = os.path.join(os.getcwd(), 'runtime-marker')\n    open(marker, 'w').close()\n    return {'cwd': os.getcwd(), 'marker': marker}")
+
+	result, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle"}, Request{Payload: map[string]any{}})
+	if err != nil {
+		t.Fatalf("expected successful invocation, got %v", err)
+	}
+	payload, ok := result.Payload.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected result %#v", result.Payload)
+	}
+	cwd, ok := payload["cwd"].(string)
+	if !ok || cwd == "" || cwd == source {
+		t.Fatalf("expected a temporary working directory, got %#v", payload["cwd"])
+	}
+	if _, err := os.Stat(cwd); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temporary directory to be removed, stat error=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(source, "runtime-marker")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("agent wrote outside temporary directory, stat error=%v", err)
+	}
+}
+
 func TestRunReportsCrashAndStderr(t *testing.T) {
 	source := t.TempDir()
 	writeHandler(t, source, "    raise RuntimeError('boom')")
