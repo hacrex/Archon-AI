@@ -180,7 +180,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E024** — Validate runtime, entrypoint, resources, triggers, and bindings. _(todo.md:106)_
 - [x] **E025** — Implement local trusted-subprocess execution. _(todo.md:107)_
 - [x] **E026** — Temporary working directory. _(todo.md:108)_
-- [ ] **E027** — Environment-variable allowlist. _(todo.md:109)_
+- [x] **E027** — Environment-variable allowlist. _(todo.md:109)_
 - [ ] **E028** — Configurable timeout. _(todo.md:110)_
 - [ ] **E029** — Captured stdout/stderr. _(todo.md:111)_
 - [ ] **E030** — Request ID propagation. _(todo.md:112)_

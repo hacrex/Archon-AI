@@ -429,10 +429,10 @@ trusted-code boundary and supported isolation modes.
 The first local execution primitive is `internal/agent`. It launches the
 configured Python executable, imports the manifest's `module:function`
 entrypoint, sends one JSON request as `req.json`, and decodes one JSON response
-from stdout. The process currently inherits the developer environment and runs
-with the host's normal privileges. It is trusted local developer execution,
-not a security sandbox; environment filtering, temporary-directory isolation,
-request IDs, and user-facing warning text are separate follow-up checkpoints.
+from stdout. The process receives a small runtime environment allowlist and
+explicit variables supplied by the caller. It still runs with the host's normal
+privileges. It is trusted local developer execution, not a security sandbox;
+request IDs and user-facing warning text are separate follow-up checkpoints.
 
 ## 9. Testing agents and bindings
 

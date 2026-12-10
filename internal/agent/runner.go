@@ -80,10 +80,22 @@ func (e *Error) Unwrap() error { return e.Cause }
 
 // Config controls one trusted local invocation.
 type Config struct {
-	Python     string
-	SourceDir  string
-	Entrypoint string
-	Env        []string
+	Python       string
+	SourceDir    string
+	Entrypoint   string
+	EnvAllowlist []string
+	Env          []string
+}
+
+var defaultEnvAllowlist = []string{
+	"HOME",
+	"LANG",
+	"LC_ALL",
+	"LC_CTYPE",
+	"PATH",
+	"TEMP",
+	"TMP",
+	"TMPDIR",
 }
 
 // Run invokes one trusted Python handler and decodes its JSON response.
@@ -122,7 +134,7 @@ func Run(ctx context.Context, config Config, request Request) (Result, error) {
 	command := exec.CommandContext(ctx, python, "-c", pythonBootstrap, config.Entrypoint)
 	command.Dir = workingDir
 	command.Stdin = bytes.NewReader(input)
-	command.Env = append(append(os.Environ(), "PYTHONPATH="+absoluteSource), config.Env...)
+	command.Env = buildEnvironment(absoluteSource, config.EnvAllowlist, config.Env)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -143,6 +155,26 @@ func Run(ctx context.Context, config Config, request Request) (Result, error) {
 		return Result{Stdout: stdout.String(), Stderr: stderr.String()}, &Error{Kind: "malformed_response", Detail: "agent stdout was not one JSON value", Stderr: stderr.String(), Cause: err}
 	}
 	return Result{Payload: payload, Stdout: stdout.String(), Stderr: stderr.String()}, nil
+}
+
+func buildEnvironment(sourceDir string, allowlist, explicit []string) []string {
+	if len(allowlist) == 0 {
+		allowlist = defaultEnvAllowlist
+	}
+	allowed := make(map[string]struct{}, len(allowlist))
+	for _, name := range allowlist {
+		allowed[name] = struct{}{}
+	}
+	result := []string{"PYTHONPATH=" + sourceDir}
+	for _, entry := range os.Environ() {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok {
+			if _, permitted := allowed[name]; permitted {
+				result = append(result, entry)
+			}
+		}
+	}
+	return append(result, explicit...)
 }
 
 // Validate checks the executable configuration without starting a process.

@@ -106,7 +106,7 @@
 - [x] Validate runtime, entrypoint, resources, triggers, and bindings.
 - [x] Implement local trusted-subprocess execution.
   - [x] Temporary working directory.
-  - [ ] Environment-variable allowlist.
+  - [x] Environment-variable allowlist.
   - [ ] Configurable timeout.
   - [ ] Captured stdout/stderr.
   - [ ] Request ID propagation.

@@ -54,6 +54,32 @@ func TestRunUsesDisposableWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestRunUsesEnvironmentAllowlist(t *testing.T) {
+	t.Setenv("ARCHON_TEST_SECRET", "must-not-leak")
+	source := t.TempDir()
+	writeHandler(t, source, "    import os\n    return {'secret': os.getenv('ARCHON_TEST_SECRET'), 'allowed': os.getenv('ARCHON_TEST_ALLOWED')}")
+
+	result, err := Run(context.Background(), Config{
+		SourceDir:    source,
+		Entrypoint:   "app:handle",
+		EnvAllowlist: []string{"PATH"},
+		Env:          []string{"ARCHON_TEST_ALLOWED=explicit-value"},
+	}, Request{Payload: map[string]any{}})
+	if err != nil {
+		t.Fatalf("expected successful invocation, got %v", err)
+	}
+	payload, ok := result.Payload.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected result %#v", result.Payload)
+	}
+	if payload["secret"] != nil {
+		t.Fatalf("host secret leaked into subprocess: %#v", payload["secret"])
+	}
+	if payload["allowed"] != "explicit-value" {
+		t.Fatalf("explicit environment variable was not injected: %#v", payload["allowed"])
+	}
+}
+
 func TestRunReportsCrashAndStderr(t *testing.T) {
 	source := t.TempDir()
 	writeHandler(t, source, "    raise RuntimeError('boom')")
