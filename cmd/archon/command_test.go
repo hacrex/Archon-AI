@@ -39,10 +39,10 @@ func TestCLIUnknownCommandReturnsNonZeroAndUsage(t *testing.T) {
 
 func TestCLIPlannedCommandReturnsDistinctExitCode(t *testing.T) {
 	var output bytes.Buffer
-	if code := newCLICommandSet().execute([]string{"init"}, &output, &output); code != 2 {
+	if code := newCLICommandSet().execute([]string{"db"}, &output, &output); code != 2 {
 		t.Fatalf("planned command exit code = %d, want 2", code)
 	}
-	if !strings.Contains(output.String(), "archon init: init is not implemented yet") {
+	if !strings.Contains(output.String(), "archon db: db is not implemented yet") {
 		t.Fatalf("unexpected planned command output: %s", output.String())
 	}
 }

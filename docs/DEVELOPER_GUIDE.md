@@ -31,6 +31,21 @@ archon dev down
   └─ docker compose down and remove local state
 ```
 
+## 1.1 Initialize a project
+
+Create a starter project in a new directory with a project manifest, a trusted
+Python agent, and local development instructions:
+
+```bash
+archon init support-bot
+cd support-bot
+```
+
+The scaffold contains `project.yaml`, `agent.yaml`, `app.py`, `README.md`, and
+`.gitignore`. The generated agent declares `isolation: trusted` because the
+local runner is not a production security sandbox. `archon init` does not
+overwrite existing scaffold files unless `--force` is supplied.
+
 ## 2. Prerequisites
 
 Install the following tools:

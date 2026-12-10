@@ -27,7 +27,7 @@ func newCLICommandSet() cliCommandSet {
 		"doctor":         {Name: "doctor", Summary: "check local prerequisites and workspace readiness", Run: doctor},
 		"dev":            {Name: "dev", Summary: "start the local Compose stack", Run: dev},
 		"dev down":       {Name: "dev down", Summary: "stop the local Compose stack", Run: devDown},
-		"init":           {Name: "init", Summary: "scaffold a new project", Run: plannedCommand("init")},
+		"init":           {Name: "init", Summary: "scaffold a new project", Run: initProject},
 		"db":             {Name: "db", Summary: "manage vector databases", Run: plannedCommand("db")},
 		"bucket":         {Name: "bucket", Summary: "manage buckets", Run: plannedCommand("bucket")},
 		"deploy":         {Name: "deploy", Summary: "deploy an agent function", Run: plannedCommand("deploy")},
