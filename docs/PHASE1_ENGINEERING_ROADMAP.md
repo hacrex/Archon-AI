@@ -192,7 +192,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E036** — Add agent crash, timeout, and malformed-response handling. _(todo.md:118)_
 - [x] **E037** — Add SDK tests and an example invocation test. _(todo.md:119)_
 - [x] **E038** — Do not claim sandbox isolation until gVisor or microVM execution exists. _(todo.md:120)_
-- [ ] **E039** — Replace command stubs with a command framework. _(todo.md:124)_
+- [x] **E039** — Replace command stubs with a command framework. _(todo.md:124)_
 - [ ] **E040** — Implement `archon init`. _(todo.md:125)_
 - [ ] **E041** — Implement `archon project create/get/delete`. _(todo.md:126)_
 - [ ] **E042** — Implement `archon db create/get/list/delete`. _(todo.md:127)_

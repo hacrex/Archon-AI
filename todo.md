@@ -121,7 +121,7 @@
 
 ## 6. CLI and developer experience
 
-- [ ] Replace command stubs with a command framework.
+- [x] Replace command stubs with a command framework.
 - [ ] Implement `archon init`.
 - [ ] Implement `archon project create/get/delete`.
 - [ ] Implement `archon db create/get/list/delete`.

@@ -15,73 +15,14 @@ import (
 	"github.com/hacrex/Archon-AI/internal/auth"
 	archondb "github.com/hacrex/Archon-AI/internal/db"
 	"github.com/hacrex/Archon-AI/internal/store"
-	"github.com/hacrex/Archon-AI/internal/version"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 const localOrganizationID = "00000000-0000-0000-0000-000000000001"
 
-const usage = `archon: CLI for Archon AI
-
-Usage:
-  archon <command> [args]
-
-	Commands:
-	  install         create the product database and first administrator
-	  version         print CLI version
-	  doctor          check local prerequisites and workspace readiness
-	  bootstrap-user  create the first active user and organization owner
-	  init            scaffold a new project        (planned)
-	  dev             start the local Compose stack
-	  dev down        stop the local Compose stack
-  db              manage vector databases       (planned)
-  bucket          manage buckets                (planned)
-  deploy          deploy an agent function      (planned)
-  logs            stream function logs          (planned)
-
-Bootstrap example:
-  printf '%s\n' 'replace-with-a-password' | archon bootstrap-user \\
-    --email owner@example.com --display-name 'Local Owner' --password-stdin
-
-The command requires ARCHON_DB_URL. It applies migrations before creating the
-user, stores only a bcrypt password hash, and refuses duplicate email addresses.
-`
-
 func main() {
-	if len(os.Args) < 2 {
-		_, _ = os.Stdout.Write([]byte(usage))
-		return
-	}
-
-	switch os.Args[1] {
-	case "version":
-		fmt.Println(version.Get("archon"))
-	case "install":
-		if err := install(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "archon install: %v\n", err)
-			os.Exit(1)
-		}
-	case "bootstrap-user":
-		if err := bootstrapUser(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "archon bootstrap-user: %v\n", err)
-			os.Exit(1)
-		}
-	case "doctor":
-		if err := doctor(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "archon doctor: %v\n", err)
-			os.Exit(1)
-		}
-	case "dev":
-		if err := dev(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "archon dev: %v\n", err)
-			os.Exit(1)
-		}
-	case "init", "db", "bucket", "deploy", "logs":
-		fmt.Printf("archon %s: not implemented yet\n", os.Args[1])
-		os.Exit(2)
-	default:
-		fmt.Printf("unknown command %q\n\n%s", os.Args[1], usage)
-		os.Exit(1)
+	if exitCode := newCLICommandSet().execute(os.Args[1:], os.Stdout, os.Stderr); exitCode != 0 {
+		os.Exit(exitCode)
 	}
 }
 
