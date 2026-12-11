@@ -135,7 +135,7 @@
 ## 7. Security baseline before public use
 
 - [x] Add authentication to the API; login/logout, bearer middleware, password/session primitives, and migrations are implemented.
-- [ ] Add project-scoped authorization; authenticated organization membership lookup is implemented, resource policy checks remain.
+- [x] Add project-scoped authorization; authenticated organization membership lookup and resource policy checks are implemented.
 - [ ] Add API key/service-account lifecycle.
 - [ ] Add input size limits and rate limits.
 - [ ] Keep PostgreSQL, Qdrant, and internal runtimes private.

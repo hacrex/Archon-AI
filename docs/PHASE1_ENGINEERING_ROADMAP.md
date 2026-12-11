@@ -202,7 +202,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E046** — Add clear errors and non-zero exit codes. _(todo.md:131)_
 - [x] **E047** — Add local context selection and API endpoint configuration. _(todo.md:132)_
 - [x] **E048** — Add shell completion later, after command shapes stabilize. _(todo.md:133)_
-- [ ] **E049** — Add project-scoped authorization; authenticated organization membership lookup is implemented, resource policy checks remain. _(todo.md:138)_
+- [x] **E049** — Add project-scoped authorization; authenticated organization membership lookup and resource policy checks are implemented. _(todo.md:138)_
 - [ ] **E050** — Add API key/service-account lifecycle. _(todo.md:139)_
 - [ ] **E051** — Add input size limits and rate limits. _(todo.md:140)_
 - [ ] **E052** — Keep PostgreSQL, Qdrant, and internal runtimes private. _(todo.md:141)_
