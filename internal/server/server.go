@@ -216,6 +216,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/auth/login", s.login)
 	s.mux.HandleFunc("/v1/auth/logout", s.logout)
 	s.mux.HandleFunc("/v1/auth/me", s.me)
+	s.mux.HandleFunc("/v1/auth/api-keys", s.apiKeys)
+	s.mux.HandleFunc("/v1/auth/api-keys/", s.apiKey)
 	s.mux.HandleFunc("/v1/organization/members", s.organizationMembers)
 	s.mux.HandleFunc("/v1/projects", s.projects)
 	s.mux.HandleFunc("/v1/projects/", s.projectRoutes)
@@ -291,6 +293,81 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, principal)
 }
 
+type createAPIKeyRequest struct {
+	Name string `json:"name"`
+}
+
+func (s *Server) apiKeys(w http.ResponseWriter, r *http.Request) {
+	principal, ok := principalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
+		return
+	}
+	keys, configured := s.store.(store.APIKeyStore)
+	if !configured {
+		writeError(w, http.StatusServiceUnavailable, "api_keys_unavailable", "API-key storage is not configured")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		items, err := keys.ListAPIKeys(r.Context(), principal.UserID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "API keys could not be listed")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	case http.MethodPost:
+		var request createAPIKeyRequest
+		if err := decodeJSON(r, &request); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		key, plaintext, err := keys.CreateAPIKey(r.Context(), principal.UserID, request.Name)
+		if err != nil {
+			if errors.Is(err, store.ErrForbidden) {
+				writeForbidden(w, "user is not a member of this organization")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "API key could not be created")
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"id": key.ID, "name": key.Name, "createdAt": key.CreatedAt, "token": plaintext})
+	default:
+		methodNotAllowed(w, http.MethodGet, http.MethodPost)
+	}
+}
+
+func (s *Server) apiKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		methodNotAllowed(w, http.MethodDelete)
+		return
+	}
+	principal, ok := principalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
+		return
+	}
+	keys, configured := s.store.(store.APIKeyStore)
+	if !configured {
+		writeError(w, http.StatusServiceUnavailable, "api_keys_unavailable", "API-key storage is not configured")
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/v1/auth/api-keys/")
+	if id == "" || strings.Contains(id, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	if err := keys.RevokeAPIKey(r.Context(), principal.UserID, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "API key could not be revoked")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) organizationMembers(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -341,6 +418,13 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 		principal, _, err := s.auth.LookupSession(r.Context(), token)
+		if err != nil {
+			if keys, configured := s.store.(store.APIKeyStore); configured {
+				if apiPrincipal, _, keyErr := keys.LookupAPIKey(r.Context(), token); keyErr == nil {
+					principal, err = apiPrincipal, nil
+				}
+			}
+		}
 		if err != nil {
 			if errors.Is(err, auth.ErrSessionExpired) || errors.Is(err, auth.ErrSessionRevoked) || errors.Is(err, auth.ErrInvalidCredentials) {
 				writeError(w, http.StatusUnauthorized, "unauthorized", "the bearer token is invalid or expired")

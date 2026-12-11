@@ -20,6 +20,13 @@ type AuthRepository interface {
 	RevokeSession(context.Context, string) error
 }
 
+type APIKeyStore interface {
+	CreateAPIKey(context.Context, string, string) (auth.APIKey, string, error)
+	ListAPIKeys(context.Context, string) ([]auth.APIKey, error)
+	RevokeAPIKey(context.Context, string, string) error
+	LookupAPIKey(context.Context, string) (auth.Principal, auth.APIKey, error)
+}
+
 type OrganizationMembershipStore interface {
 	ListOrganizationMembers(context.Context, string) ([]api.OrganizationMember, error)
 }

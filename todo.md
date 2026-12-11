@@ -136,7 +136,7 @@
 
 - [x] Add authentication to the API; login/logout, bearer middleware, password/session primitives, and migrations are implemented.
 - [x] Add project-scoped authorization; authenticated organization membership lookup and resource policy checks are implemented.
-- [ ] Add API key/service-account lifecycle.
+- [x] Add API key lifecycle with hashed one-time-display bearer credentials and revocation.
 - [ ] Add input size limits and rate limits.
 - [ ] Keep PostgreSQL, Qdrant, and internal runtimes private.
 - [ ] Redact secrets, prompts, signed URLs, and request bodies from logs.
