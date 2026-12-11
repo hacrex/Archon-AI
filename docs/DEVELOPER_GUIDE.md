@@ -88,10 +88,26 @@ archon agent logs support-agent
 ```
 
 Deployment validates the YAML manifest with unknown-field rejection and stores
-the local registration under `.archon/agents/`. Invocation uses the trusted
+the local registration under `.archon/`. Invocation uses the trusted
 subprocess runner, records request IDs and outcomes as JSON lines, and prints
 the explicit non-sandbox warning. Use `--follow` with `agent logs` to watch new
 records.
+
+Resource commands accept `--output json` and reject unsupported formats before
+running a request. Command failures are written to stderr with a non-zero exit
+status; planned commands use exit status 2.
+
+Save and select API contexts for local or remote development endpoints:
+
+```bash
+archon context set local --api-url http://127.0.0.1:8080 --token "$ARCHON_API_TOKEN"
+archon context list
+archon project get support-bot --context local --output json
+```
+
+The context registry is stored in `.archon/contexts.json` with mode `0600`.
+Use `archon completion bash`, `archon completion zsh`, or `archon completion
+fish` to generate shell completion scripts.
 
 ## 2. Prerequisites
 

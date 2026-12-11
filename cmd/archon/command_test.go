@@ -46,3 +46,13 @@ func TestCLIPlannedCommandReturnsDistinctExitCode(t *testing.T) {
 		t.Fatalf("unexpected planned command output: %s", output.String())
 	}
 }
+
+func TestCLIOutputJSONFlagIsCentralized(t *testing.T) {
+	args, format, err := parseCLIOutput([]string{"support-bot", "--output", "json"})
+	if err != nil || format != "json" || len(args) != 1 || args[0] != "support-bot" {
+		t.Fatalf("args=%v format=%q err=%v", args, format, err)
+	}
+	if _, _, err := parseCLIOutput([]string{"--output", "yaml"}); err == nil {
+		t.Fatal("unsupported output format was accepted")
+	}
+}

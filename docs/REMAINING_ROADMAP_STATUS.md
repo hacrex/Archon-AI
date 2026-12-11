@@ -1,13 +1,13 @@
 # Remaining roadmap tasks
 
-Updated after E044. The remaining inventory is E045–E088: 44 unchecked items.
+Updated after E048. The remaining inventory is E049–E088: 40 unchecked items.
 
 ## M4 — CLI and developer experience
 
-- [ ] **E045** — Add `--output json` for scripting. _(todo.md:130)_
-- [ ] **E046** — Add clear errors and non-zero exit codes. _(todo.md:131)_
-- [ ] **E047** — Add local context selection and API endpoint configuration. _(todo.md:132)_
-- [ ] **E048** — Add shell completion later, after command shapes stabilize. _(todo.md:133)_
+- [x] **E045** — Add `--output json` for scripting. _(todo.md:130)_
+- [x] **E046** — Add clear errors and non-zero exit codes. _(todo.md:131)_
+- [x] **E047** — Add local context selection and API endpoint configuration. _(todo.md:132)_
+- [x] **E048** — Add shell completion later, after command shapes stabilize. _(todo.md:133)_
 
 ## M5 — Security baseline
 

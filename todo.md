@@ -127,10 +127,10 @@
 - [x] Implement `archon db create/get/list/delete`.
 - [x] Implement `archon agent deploy/invoke/logs`.
 - [x] Implement `archon dev` and `archon dev down`.
-- [ ] Add `--output json` for scripting.
-- [ ] Add clear errors and non-zero exit codes.
-- [ ] Add local context selection and API endpoint configuration.
-- [ ] Add shell completion later, after command shapes stabilize.
+- [x] Add `--output json` for scripting.
+- [x] Add clear errors and non-zero exit codes.
+- [x] Add local context selection and API endpoint configuration.
+- [x] Add shell completion later, after command shapes stabilize.
 
 ## 7. Security baseline before public use
 
