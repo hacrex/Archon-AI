@@ -197,7 +197,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E041** — Implement `archon project create/get/delete`. _(todo.md:126)_
 - [x] **E042** — Implement `archon db create/get/list/delete`. _(todo.md:127)_
 - [x] **E043** — Implement `archon agent deploy/invoke/logs`. _(todo.md:128)_
-- [ ] **E044** — Implement `archon dev` and `archon dev down`. _(todo.md:129)_
+- [x] **E044** — Implement `archon dev` and `archon dev down`. _(todo.md:129)_
 - [ ] **E045** — Add `--output json` for scripting. _(todo.md:130)_
 - [ ] **E046** — Add clear errors and non-zero exit codes. _(todo.md:131)_
 - [ ] **E047** — Add local context selection and API endpoint configuration. _(todo.md:132)_

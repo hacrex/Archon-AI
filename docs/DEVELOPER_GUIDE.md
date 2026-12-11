@@ -31,6 +31,10 @@ archon dev down
   └─ docker compose down and remove local state
 ```
 
+Both lifecycle operations are dispatched by the same CLI command framework:
+`archon dev` starts the local stack, and `archon dev down` stops it while
+preserving volumes unless `--volumes` is explicitly supplied.
+
 ## 1.1 Initialize a project
 
 Create a starter project in a new directory with a project manifest, a trusted
