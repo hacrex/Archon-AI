@@ -125,7 +125,7 @@
 - [x] Implement `archon init`.
 - [x] Implement `archon project create/get/delete`.
 - [x] Implement `archon db create/get/list/delete`.
-- [ ] Implement `archon agent deploy/invoke/logs`.
+- [x] Implement `archon agent deploy/invoke/logs`.
 - [ ] Implement `archon dev` and `archon dev down`.
 - [ ] Add `--output json` for scripting.
 - [ ] Add clear errors and non-zero exit codes.

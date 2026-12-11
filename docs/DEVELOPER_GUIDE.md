@@ -74,6 +74,21 @@ archon db delete docs-index --project support-bot
 Database deletion also uses the resource generation returned by a preceding
 read, so concurrent changes are not silently removed.
 
+Deploy and invoke a local trusted agent with:
+
+```bash
+archon agent deploy examples/support-agent \
+  --project support-bot --manifest examples/support-agent/agent.yaml
+archon agent invoke support-agent --data '{"message":"hello"}'
+archon agent logs support-agent
+```
+
+Deployment validates the YAML manifest with unknown-field rejection and stores
+the local registration under `.archon/agents/`. Invocation uses the trusted
+subprocess runner, records request IDs and outcomes as JSON lines, and prints
+the explicit non-sandbox warning. Use `--follow` with `agent logs` to watch new
+records.
+
 ## 2. Prerequisites
 
 Install the following tools:
