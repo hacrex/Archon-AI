@@ -46,6 +46,21 @@ The scaffold contains `project.yaml`, `agent.yaml`, `app.py`, `README.md`, and
 local runner is not a production security sandbox. `archon init` does not
 overwrite existing scaffold files unless `--force` is supplied.
 
+## 1.2 Manage projects
+
+After the local API is ready, create and inspect a project through the CLI:
+
+```bash
+archon project create support-bot --display-name "Support Bot"
+archon project get support-bot
+archon project delete support-bot
+```
+
+The commands use `ARCHON_API_URL` (default `http://127.0.0.1:8080`) and
+`ARCHON_API_TOKEN` when set. Equivalent `--api-url` and `--token` flags are
+available for scripts. Deletion first reads the resource generation and sends
+it as `If-Match`, so a concurrent update prevents deleting a newer version.
+
 ## 2. Prerequisites
 
 Install the following tools:

@@ -28,6 +28,10 @@ func newCLICommandSet() cliCommandSet {
 		"dev":            {Name: "dev", Summary: "start the local Compose stack", Run: dev},
 		"dev down":       {Name: "dev down", Summary: "stop the local Compose stack", Run: devDown},
 		"init":           {Name: "init", Summary: "scaffold a new project", Run: initProject},
+		"project":        {Name: "project", Summary: "manage projects", Run: plannedCommand("project")},
+		"project create": {Name: "project create", Summary: "create a project", Run: projectCreate},
+		"project get":    {Name: "project get", Summary: "get a project", Run: projectGet},
+		"project delete": {Name: "project delete", Summary: "delete a project", Run: projectDelete},
 		"db":             {Name: "db", Summary: "manage vector databases", Run: plannedCommand("db")},
 		"bucket":         {Name: "bucket", Summary: "manage buckets", Run: plannedCommand("bucket")},
 		"deploy":         {Name: "deploy", Summary: "deploy an agent function", Run: plannedCommand("deploy")},
@@ -55,6 +59,10 @@ func (set cliCommandSet) execute(args []string, out, errOut io.Writer) int {
 	commandArgs := args[1:]
 	if name == "dev" && len(commandArgs) > 0 && commandArgs[0] == "down" {
 		name = "dev down"
+		commandArgs = commandArgs[1:]
+	}
+	if name == "project" && len(commandArgs) > 0 {
+		name = "project " + commandArgs[0]
 		commandArgs = commandArgs[1:]
 	}
 	command, ok := set.commands[name]

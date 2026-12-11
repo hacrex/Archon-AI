@@ -123,7 +123,7 @@
 
 - [x] Replace command stubs with a command framework.
 - [x] Implement `archon init`.
-- [ ] Implement `archon project create/get/delete`.
+- [x] Implement `archon project create/get/delete`.
 - [ ] Implement `archon db create/get/list/delete`.
 - [ ] Implement `archon agent deploy/invoke/logs`.
 - [ ] Implement `archon dev` and `archon dev down`.

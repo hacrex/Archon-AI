@@ -194,7 +194,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E038** — Do not claim sandbox isolation until gVisor or microVM execution exists. _(todo.md:120)_
 - [x] **E039** — Replace command stubs with a command framework. _(todo.md:124)_
 - [x] **E040** — Implement `archon init`. _(todo.md:125)_
-- [ ] **E041** — Implement `archon project create/get/delete`. _(todo.md:126)_
+- [x] **E041** — Implement `archon project create/get/delete`. _(todo.md:126)_
 - [ ] **E042** — Implement `archon db create/get/list/delete`. _(todo.md:127)_
 - [ ] **E043** — Implement `archon agent deploy/invoke/logs`. _(todo.md:128)_
 - [ ] **E044** — Implement `archon dev` and `archon dev down`. _(todo.md:129)_
