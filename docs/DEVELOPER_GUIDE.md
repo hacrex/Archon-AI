@@ -61,6 +61,19 @@ The commands use `ARCHON_API_URL` (default `http://127.0.0.1:8080`) and
 available for scripts. Deletion first reads the resource generation and sends
 it as `If-Match`, so a concurrent update prevents deleting a newer version.
 
+Create and inspect a project-scoped vector database with:
+
+```bash
+archon db create docs-index --project support-bot \
+  --engine qdrant --plan standard-2 --storage 20Gi
+archon db get docs-index --project support-bot
+archon db list --project support-bot
+archon db delete docs-index --project support-bot
+```
+
+Database deletion also uses the resource generation returned by a preceding
+read, so concurrent changes are not silently removed.
+
 ## 2. Prerequisites
 
 Install the following tools:

@@ -1,10 +1,9 @@
 # Remaining roadmap tasks
 
-Updated after E041. The remaining inventory is E042–E088: 47 unchecked items.
+Updated after E042. The remaining inventory is E043–E088: 46 unchecked items.
 
 ## M4 — CLI and developer experience
 
-- [ ] **E042** — Implement `archon db create/get/list/delete`. _(todo.md:127)_
 - [ ] **E043** — Implement `archon agent deploy/invoke/logs`. _(todo.md:128)_
 - [ ] **E044** — Implement `archon dev` and `archon dev down`. _(todo.md:129)_
 - [ ] **E045** — Add `--output json` for scripting. _(todo.md:130)_

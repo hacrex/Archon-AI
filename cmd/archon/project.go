@@ -245,9 +245,13 @@ func (c *archonAPIClient) doRequest(req *http.Request, result any) (http.Header,
 }
 
 func printProject(project api.Project) error {
-	data, err := json.MarshalIndent(project, "", "  ")
+	return printJSON(project)
+}
+
+func printJSON(value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode project: %w", err)
+		return fmt.Errorf("encode JSON response: %w", err)
 	}
 	fmt.Println(string(data))
 	return nil

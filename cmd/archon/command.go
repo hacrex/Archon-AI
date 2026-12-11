@@ -33,6 +33,10 @@ func newCLICommandSet() cliCommandSet {
 		"project get":    {Name: "project get", Summary: "get a project", Run: projectGet},
 		"project delete": {Name: "project delete", Summary: "delete a project", Run: projectDelete},
 		"db":             {Name: "db", Summary: "manage vector databases", Run: plannedCommand("db")},
+		"db create":      {Name: "db create", Summary: "create a vector database", Run: databaseCreate},
+		"db get":         {Name: "db get", Summary: "get a vector database", Run: databaseGet},
+		"db list":        {Name: "db list", Summary: "list vector databases", Run: databaseList},
+		"db delete":      {Name: "db delete", Summary: "delete a vector database", Run: databaseDelete},
 		"bucket":         {Name: "bucket", Summary: "manage buckets", Run: plannedCommand("bucket")},
 		"deploy":         {Name: "deploy", Summary: "deploy an agent function", Run: plannedCommand("deploy")},
 		"logs":           {Name: "logs", Summary: "stream function logs", Run: plannedCommand("logs")},
@@ -63,6 +67,10 @@ func (set cliCommandSet) execute(args []string, out, errOut io.Writer) int {
 	}
 	if name == "project" && len(commandArgs) > 0 {
 		name = "project " + commandArgs[0]
+		commandArgs = commandArgs[1:]
+	}
+	if name == "db" && len(commandArgs) > 0 {
+		name = "db " + commandArgs[0]
 		commandArgs = commandArgs[1:]
 	}
 	command, ok := set.commands[name]
