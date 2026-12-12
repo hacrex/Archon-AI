@@ -142,7 +142,7 @@
 - [x] Redact secrets, prompts, signed URLs, and request bodies from logs.
 - [x] Add metadata-only audit events for authentication and resource mutations; sensitive payloads are excluded.
 - [x] Add default-deny egress policy abstraction with HTTPS host allowlists and private-IP blocking.
-- [ ] Define the production sandbox boundary.
+- [x] Define the production sandbox boundary and retain trusted local execution as the only current mode.
 - [ ] Add image signing, SBOM generation, and image scanning.
 - [ ] Run a cross-project authorization test suite.
 

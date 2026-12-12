@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -94,6 +95,12 @@ func TestRunPropagatesRequestIDAndTrustedWarning(t *testing.T) {
 	}
 	if result.Warning != TrustedExecutionWarning {
 		t.Fatalf("missing trusted execution warning: %q", result.Warning)
+	}
+}
+
+func TestTrustedExecutionWarningDisclaimsSandboxIsolation(t *testing.T) {
+	if !strings.Contains(TrustedExecutionWarning, "not in a security sandbox") {
+		t.Fatalf("warning does not state the isolation boundary: %q", TrustedExecutionWarning)
 	}
 }
 

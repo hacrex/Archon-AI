@@ -634,3 +634,8 @@ default, requires HTTPS, accepts only explicitly allowlisted hosts, and rejects
 literal loopback, private, link-local, and unspecified IP addresses. Its
 `RoundTripper` can be attached to an HTTP client so policy checks happen at the
 network boundary rather than only during configuration parsing.
+
+The production requirements for untrusted execution are defined in
+[`docs/PRODUCTION_SANDBOX_BOUNDARY.md`](PRODUCTION_SANDBOX_BOUNDARY.md). Until
+those controls and escape-regression tests exist, `isolation: trusted` is the
+only supported local runtime mode and the runner's warning must remain visible.
