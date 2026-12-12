@@ -617,3 +617,9 @@ an authenticated gateway.
 This is a local-development boundary, not a production sandbox. Trusted local
 agent processes must not be treated as isolated from the host or from other
 local processes.
+
+Invocation JSONL logs retain request metadata and outcomes, but redact payload
+fields named for secrets, tokens, passwords, prompts, request bodies, and
+authorization data. URLs containing signatures or expiry credentials are also
+redacted. API access logs contain method, path, status, byte count, duration,
+and request ID only; they do not record headers or request bodies.

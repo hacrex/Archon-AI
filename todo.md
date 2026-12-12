@@ -139,7 +139,7 @@
 - [x] Add API key lifecycle with hashed one-time-display bearer credentials and revocation.
 - [x] Add input size limits and bounded per-client rate limits.
 - [x] Keep PostgreSQL, Qdrant, and internal runtimes private by default.
-- [ ] Redact secrets, prompts, signed URLs, and request bodies from logs.
+- [x] Redact secrets, prompts, signed URLs, and request bodies from logs.
 - [ ] Add audit events for authentication, resource mutations, bindings, and secret access.
 - [ ] Add egress policy abstraction.
 - [ ] Define the production sandbox boundary.

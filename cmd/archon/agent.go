@@ -134,11 +134,11 @@ func agentInvoke(args []string) error {
 	}, runtimeagent.Request{Payload: payload, RequestID: *requestID})
 	entry := agentInvocationLog{Timestamp: time.Now().UTC(), Agent: deployment.Manifest.Metadata.Name, RequestID: *requestID, Success: runErr == nil, Warning: result.Warning}
 	if runErr != nil {
-		entry.Error = runErr.Error()
+		entry.Error = redactString(runErr.Error())
 		_ = appendInvocationLog(path, entry)
 		return runErr
 	}
-	entry.Payload = result.Payload
+	entry.Payload = redactInvocationValue(result.Payload)
 	if err := appendInvocationLog(path, entry); err != nil {
 		return err
 	}
