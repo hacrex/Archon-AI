@@ -148,7 +148,7 @@
 
 ## 8. Observability and operations
 
-- [ ] Add metrics for API requests, latency, errors, and readiness.
+- [x] Add metrics for API requests, latency, errors, and readiness.
 - [ ] Add resource reconciliation metrics.
 - [ ] Add outbox backlog and publish-failure metrics.
 - [ ] Add Qdrant health and query metrics.

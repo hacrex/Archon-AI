@@ -59,6 +59,7 @@ type Server struct {
 	store           ResourceStore
 	provisioner     *provision.Qdrant
 	auth            authenticationStore
+	metrics         *apiMetrics
 	idempotencyMu   sync.Mutex
 	idempotencyData map[string]idempotencyRecord
 	rateMu          sync.Mutex
@@ -86,7 +87,7 @@ func New(repositories ...ResourceStore) *Server {
 	if len(repositories) > 0 {
 		repository = repositories[0]
 	}
-	s := &Server{mux: http.NewServeMux(), store: repository, idempotencyData: make(map[string]idempotencyRecord), rateData: make(map[string]rateWindow)}
+	s := &Server{mux: http.NewServeMux(), store: repository, metrics: newAPIMetrics(), idempotencyData: make(map[string]idempotencyRecord), rateData: make(map[string]rateWindow)}
 	if authStore, ok := repository.(authenticationStore); ok {
 		s.auth = authStore
 	}
@@ -96,7 +97,7 @@ func New(repositories ...ResourceStore) *Server {
 
 // NewWithProvisioner creates an API server with the optional Qdrant adapter.
 func NewWithProvisioner(repository ResourceStore, qdrant *provision.Qdrant) *Server {
-	s := &Server{mux: http.NewServeMux(), store: repository, provisioner: qdrant, idempotencyData: make(map[string]idempotencyRecord), rateData: make(map[string]rateWindow)}
+	s := &Server{mux: http.NewServeMux(), store: repository, provisioner: qdrant, metrics: newAPIMetrics(), idempotencyData: make(map[string]idempotencyRecord), rateData: make(map[string]rateWindow)}
 	if authStore, ok := repository.(authenticationStore); ok {
 		s.auth = authStore
 	}
@@ -106,7 +107,7 @@ func NewWithProvisioner(repository ResourceStore, qdrant *provision.Qdrant) *Ser
 
 // Handler returns the server with request ID and structured access-log middleware.
 func (s *Server) Handler() http.Handler {
-	return requestLogging(withRequestID(cors(s.rateLimit(s.authenticate(s.audit(s.authorize(s.idempotency(s.mux))))))))
+	return requestLogging(s.metrics, withRequestID(cors(s.rateLimit(s.authenticate(s.audit(s.authorize(s.idempotency(s.mux))))))))
 }
 
 func (s *Server) audit(next http.Handler) http.Handler {
@@ -295,6 +296,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/healthz", s.livez)
 	s.mux.HandleFunc("/livez", s.livez)
 	s.mux.HandleFunc("/readyz", s.readyz)
+	s.mux.HandleFunc("/metrics", s.metricsHandler)
 	s.mux.HandleFunc("/v1/version", s.version)
 	s.mux.HandleFunc("/v1/auth/login", s.login)
 	s.mux.HandleFunc("/v1/auth/logout", s.logout)
@@ -606,22 +608,30 @@ func (s *Server) livez(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
+		s.metrics.setReadiness(false)
 		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "resource store is not configured")
 		return
 	}
 	if checker, ok := s.store.(readinessChecker); ok {
 		if err := checker.Ready(r.Context()); err != nil {
+			s.metrics.setReadiness(false)
 			writeError(w, http.StatusServiceUnavailable, "dependency_unavailable", "resource store is not ready")
 			return
 		}
 	}
 	if s.provisioner != nil {
 		if err := s.provisioner.Health(r.Context()); err != nil {
+			s.metrics.setReadiness(false)
 			writeError(w, http.StatusServiceUnavailable, "dependency_unavailable", "qdrant is not ready")
 			return
 		}
 	}
+	s.metrics.setReadiness(true)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func (s *Server) metricsHandler(w http.ResponseWriter, _ *http.Request) {
+	s.metrics.writePrometheus(w)
 }
 
 func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
@@ -1182,7 +1192,7 @@ func (w *loggingWriter) Write(body []byte) (int, error) {
 	return n, err
 }
 
-func requestLogging(next http.Handler) http.Handler {
+func requestLogging(metrics *apiMetrics, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		lw := &loggingWriter{ResponseWriter: w}
@@ -1191,6 +1201,7 @@ func requestLogging(next http.Handler) http.Handler {
 		if status == 0 {
 			status = http.StatusOK
 		}
+		metrics.observeRequest(r.Method, r.URL.Path, status, time.Since(started))
 		log.Printf(`{"request_id":%q,"method":%q,"path":%q,"status":%d,"bytes":%d,"duration_ms":%d}`,
 			r.Header.Get(requestIDHeader), r.Method, r.URL.Path, status, lw.bytes, time.Since(started).Milliseconds())
 	})

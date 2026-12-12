@@ -212,7 +212,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E056** — Define the production sandbox boundary and retain trusted local execution as the only current mode. _(todo.md:145)_
 - [x] **E057** — Add image signing, SBOM generation, and image scanning workflows. _(todo.md:146)_
 - [x] **E058** — Run a cross-project and cross-organization authorization test suite. _(todo.md:147)_
-- [ ] **E059** — Add metrics for API requests, latency, errors, and readiness. _(todo.md:151)_
+- [x] **E059** — Add metrics for API requests, latency, errors, and readiness. The API exposes Prometheus text metrics for request totals, latency buckets, error totals, and dependency readiness at `/metrics`. _(todo.md:151)_
 - [ ] **E060** — Add resource reconciliation metrics. _(todo.md:152)_
 - [ ] **E061** — Add outbox backlog and publish-failure metrics. _(todo.md:153)_
 - [ ] **E062** — Add Qdrant health and query metrics. _(todo.md:154)_
