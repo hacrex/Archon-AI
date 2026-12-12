@@ -639,3 +639,20 @@ The production requirements for untrusted execution are defined in
 [`docs/PRODUCTION_SANDBOX_BOUNDARY.md`](PRODUCTION_SANDBOX_BOUNDARY.md). Until
 those controls and escape-regression tests exist, `isolation: trusted` is the
 only supported local runtime mode and the runner's warning must remain visible.
+
+## 1.4 Image supply chain
+
+Release images carry OCI source, revision, and creation-time labels. Before a
+production deployment, install `cosign`, `syft`, and `grype`, then run:
+
+```bash
+make image-sbom IMAGE=registry.example/archon-api:TAG OUTPUT=artifacts/archon-api.cdx.json
+make image-scan IMAGE=registry.example/archon-api:TAG
+make image-sign IMAGE=registry.example/archon-api:TAG
+make image-verify IMAGE=registry.example/archon-api:TAG
+```
+
+Signing and verification use Cosign's configured keyless or key-backed
+workflow. Syft emits a CycloneDX JSON SBOM, and Grype fails the scan on high or
+critical findings. The commands fail closed when a required tool is missing;
+they do not silently skip supply-chain checks.

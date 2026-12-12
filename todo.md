@@ -143,7 +143,7 @@
 - [x] Add metadata-only audit events for authentication and resource mutations; sensitive payloads are excluded.
 - [x] Add default-deny egress policy abstraction with HTTPS host allowlists and private-IP blocking.
 - [x] Define the production sandbox boundary and retain trusted local execution as the only current mode.
-- [ ] Add image signing, SBOM generation, and image scanning.
+- [x] Add image signing, SBOM generation, and image scanning workflows.
 - [ ] Run a cross-project authorization test suite.
 
 ## 8. Observability and operations
