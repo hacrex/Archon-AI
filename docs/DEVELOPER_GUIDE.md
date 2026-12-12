@@ -628,3 +628,9 @@ When PostgreSQL is configured, authentication outcomes and resource mutations
 are persisted in `audit_events` with actor, organization, event type, outcome,
 resource, and safe request metadata. Audit writes never include credentials,
 request bodies, prompts, or secret values.
+
+Outbound integrations should use `internal/egress.Policy`. It denies by
+default, requires HTTPS, accepts only explicitly allowlisted hosts, and rejects
+literal loopback, private, link-local, and unspecified IP addresses. Its
+`RoundTripper` can be attached to an HTTP client so policy checks happen at the
+network boundary rather than only during configuration parsing.

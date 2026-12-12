@@ -208,7 +208,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E052** — Keep PostgreSQL, Qdrant, and internal runtimes private by default. _(todo.md:141)_
 - [x] **E053** — Redact secrets, prompts, signed URLs, and request bodies from logs. _(todo.md:142)_
 - [x] **E054** — Add metadata-only audit events for authentication and resource mutations; sensitive payloads are excluded. _(todo.md:143)_
-- [ ] **E055** — Add egress policy abstraction. _(todo.md:144)_
+- [x] **E055** — Add default-deny egress policy abstraction with HTTPS host allowlists and private-IP blocking. _(todo.md:144)_
 - [ ] **E056** — Define the production sandbox boundary. _(todo.md:145)_
 - [ ] **E057** — Add image signing, SBOM generation, and image scanning. _(todo.md:146)_
 - [ ] **E058** — Run a cross-project authorization test suite. _(todo.md:147)_

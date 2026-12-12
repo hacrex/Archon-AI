@@ -141,7 +141,7 @@
 - [x] Keep PostgreSQL, Qdrant, and internal runtimes private by default.
 - [x] Redact secrets, prompts, signed URLs, and request bodies from logs.
 - [x] Add metadata-only audit events for authentication and resource mutations; sensitive payloads are excluded.
-- [ ] Add egress policy abstraction.
+- [x] Add default-deny egress policy abstraction with HTTPS host allowlists and private-IP blocking.
 - [ ] Define the production sandbox boundary.
 - [ ] Add image signing, SBOM generation, and image scanning.
 - [ ] Run a cross-project authorization test suite.
