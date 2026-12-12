@@ -1,6 +1,6 @@
 # Remaining roadmap tasks
 
-Updated after E057. The remaining inventory is E058–E088: 31 unchecked items.
+Updated after E058. The remaining inventory is E059–E088: 30 unchecked items.
 
 ## M4 — CLI and developer experience
 
@@ -20,7 +20,7 @@ Updated after E057. The remaining inventory is E058–E088: 31 unchecked items.
 - [x] **E055** — Add default-deny egress policy abstraction with HTTPS host allowlists and private-IP blocking. _(todo.md:144)_
 - [x] **E056** — Define the production sandbox boundary and retain trusted local execution as the only current mode. _(todo.md:145)_
 - [x] **E057** — Add image signing, SBOM generation, and image scanning workflows. _(todo.md:146)_
-- [ ] **E058** — Run a cross-project authorization test suite. _(todo.md:147)_
+- [x] **E058** — Run a cross-project and cross-organization authorization test suite. _(todo.md:147)_
 
 ## M6 — Observability and operations
 

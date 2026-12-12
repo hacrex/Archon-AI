@@ -144,7 +144,7 @@
 - [x] Add default-deny egress policy abstraction with HTTPS host allowlists and private-IP blocking.
 - [x] Define the production sandbox boundary and retain trusted local execution as the only current mode.
 - [x] Add image signing, SBOM generation, and image scanning workflows.
-- [ ] Run a cross-project authorization test suite.
+- [x] Run a cross-project and cross-organization authorization test suite.
 
 ## 8. Observability and operations
 

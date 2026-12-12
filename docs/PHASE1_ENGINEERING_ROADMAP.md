@@ -211,7 +211,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E055** — Add default-deny egress policy abstraction with HTTPS host allowlists and private-IP blocking. _(todo.md:144)_
 - [x] **E056** — Define the production sandbox boundary and retain trusted local execution as the only current mode. _(todo.md:145)_
 - [x] **E057** — Add image signing, SBOM generation, and image scanning workflows. _(todo.md:146)_
-- [ ] **E058** — Run a cross-project authorization test suite. _(todo.md:147)_
+- [x] **E058** — Run a cross-project and cross-organization authorization test suite. _(todo.md:147)_
 - [ ] **E059** — Add metrics for API requests, latency, errors, and readiness. _(todo.md:151)_
 - [ ] **E060** — Add resource reconciliation metrics. _(todo.md:152)_
 - [ ] **E061** — Add outbox backlog and publish-failure metrics. _(todo.md:153)_

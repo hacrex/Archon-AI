@@ -23,6 +23,12 @@ type projectMemberStore struct {
 	members []api.ProjectMembership
 }
 
+type crossProjectAuthorizationStore struct {
+	fakeAuthStore
+	organization string
+	allowed      map[string]bool
+}
+
 func (f *projectAuthorizationStore) AuthorizeProject(context.Context, string, string, string, auth.Role) error {
 	if !f.allow {
 		return store.ErrForbidden
@@ -31,6 +37,20 @@ func (f *projectAuthorizationStore) AuthorizeProject(context.Context, string, st
 }
 
 func (f *projectAuthorizationStore) ListProjectsForPrincipal(ctx context.Context, _, _ string) ([]api.Project, error) {
+	return f.ListProjects(ctx)
+}
+
+func (f *crossProjectAuthorizationStore) AuthorizeProject(_ context.Context, _ string, organization, project string, _ auth.Role) error {
+	if organization != f.organization || !f.allowed[project] {
+		return store.ErrForbidden
+	}
+	return nil
+}
+
+func (f *crossProjectAuthorizationStore) ListProjectsForPrincipal(ctx context.Context, _, organization string) ([]api.Project, error) {
+	if organization != f.organization {
+		return nil, store.ErrForbidden
+	}
 	return f.ListProjects(ctx)
 }
 
@@ -76,6 +96,38 @@ func TestProjectCreationRequiresDeveloperOrganizationRole(t *testing.T) {
 	New(store).Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestCrossProjectAuthorizationDoesNotLeakAccess(t *testing.T) {
+	backend := &crossProjectAuthorizationStore{
+		fakeAuthStore: fakeAuthStore{principal: auth.Principal{UserID: "user-1", Organization: "org-a", Role: auth.RoleDeveloper}, token: "token", session: auth.Session{ExpiresAt: time.Now().Add(time.Hour)}},
+		organization:  "org-a",
+		allowed:       map[string]bool{"owned": true},
+	}
+	request := httptest.NewRequest(http.MethodGet, "/v1/projects/owned", nil)
+	request.Header.Set("Authorization", "Bearer token")
+	response := httptest.NewRecorder()
+	New(backend).Handler().ServeHTTP(response, request)
+	if response.Code == http.StatusForbidden {
+		t.Fatal("authorized project was denied")
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/v1/projects/other", nil)
+	request.Header.Set("Authorization", "Bearer token")
+	response = httptest.NewRecorder()
+	New(backend).Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("cross-project access status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	backend.organization = "org-b"
+	request = httptest.NewRequest(http.MethodGet, "/v1/projects/owned", nil)
+	request.Header.Set("Authorization", "Bearer token")
+	response = httptest.NewRecorder()
+	New(backend).Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("cross-organization access status = %d, body = %s", response.Code, response.Body.String())
 	}
 }
 
