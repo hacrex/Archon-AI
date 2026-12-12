@@ -1,6 +1,6 @@
 # Remaining roadmap tasks
 
-Updated after E051. The remaining inventory is E052–E088: 37 unchecked items.
+Updated after E052. The remaining inventory is E053–E088: 36 unchecked items.
 
 ## M4 — CLI and developer experience
 
@@ -14,7 +14,7 @@ Updated after E051. The remaining inventory is E052–E088: 37 unchecked items.
 - [x] **E049** — Add project-scoped authorization; authenticated organization membership lookup and resource policy checks are implemented. _(todo.md:138)_
 - [x] **E050** — Add API key lifecycle with hashed one-time-display bearer credentials and revocation. _(todo.md:139)_
 - [x] **E051** — Add input size limits and bounded per-client rate limits. _(todo.md:140)_
-- [ ] **E052** — Keep PostgreSQL, Qdrant, and internal runtimes private. _(todo.md:141)_
+- [x] **E052** — Keep PostgreSQL, Qdrant, and internal runtimes private by default. _(todo.md:141)_
 - [ ] **E053** — Redact secrets, prompts, signed URLs, and request bodies from logs. _(todo.md:142)_
 - [ ] **E054** — Add audit events for authentication, resource mutations, bindings, and secret access. _(todo.md:143)_
 - [ ] **E055** — Add egress policy abstraction. _(todo.md:144)_

@@ -117,6 +117,22 @@ func TestDevComposeFailureStopsServices(t *testing.T) {
 	}
 }
 
+func TestComposeKeepsDependencyPortsPrivate(t *testing.T) {
+	data, err := os.ReadFile("../../deploy/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := string(data)
+	for _, published := range []string{"127.0.0.1:8080:8080", "127.0.0.1:5432:5432", "127.0.0.1:6333:6333"} {
+		if !strings.Contains(compose, published) {
+			t.Fatalf("missing loopback-only published port %q", published)
+		}
+	}
+	if strings.Contains(compose, "127.0.0.1:4222:4222") || strings.Contains(compose, "127.0.0.1:8222:8222") {
+		t.Fatal("NATS must not publish client or monitoring ports")
+	}
+}
+
 func installFakeDocker(t *testing.T, logFile string) {
 	t.Helper()
 	binDir := t.TempDir()
