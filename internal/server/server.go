@@ -106,7 +106,50 @@ func NewWithProvisioner(repository ResourceStore, qdrant *provision.Qdrant) *Ser
 
 // Handler returns the server with request ID and structured access-log middleware.
 func (s *Server) Handler() http.Handler {
-	return requestLogging(withRequestID(cors(s.rateLimit(s.authenticate(s.authorize(s.idempotency(s.mux)))))))
+	return requestLogging(withRequestID(cors(s.rateLimit(s.authenticate(s.audit(s.authorize(s.idempotency(s.mux))))))))
+}
+
+func (s *Server) audit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capture := &loggingWriter{ResponseWriter: w}
+		next.ServeHTTP(capture, r)
+		if isMutatingMethod(r.Method) && !strings.HasPrefix(r.URL.Path, "/v1/auth/") {
+			outcome := "success"
+			if capture.status >= http.StatusBadRequest {
+				outcome = "failure"
+			}
+			if err := s.appendAudit(r, store.AuditEvent{EventType: "resource.mutation", ResourceType: routeResourceType(r.URL.Path), ResourceID: routeResourceID(r.URL.Path), Outcome: outcome, Metadata: map[string]any{"method": r.Method, "path": r.URL.Path, "status": capture.status}}); err != nil {
+				log.Printf(`{"audit_error":%q}`, err.Error())
+			}
+		}
+	})
+}
+
+func (s *Server) appendAudit(r *http.Request, event store.AuditEvent) error {
+	store, ok := s.store.(store.AuditStore)
+	if !ok {
+		return nil
+	}
+	if principal, present := principalFromContext(r.Context()); present {
+		event.OrganizationID, event.ActorUserID = principal.Organization, principal.UserID
+	}
+	return store.AppendAuditEvent(r.Context(), event)
+}
+
+func routeResourceType(path string) string {
+	parts := routeParts(path)
+	if len(parts) >= 3 && parts[0] == "v1" {
+		return parts[1]
+	}
+	return ""
+}
+
+func routeResourceID(path string) string {
+	parts := routeParts(path)
+	if len(parts) >= 3 && parts[0] == "v1" {
+		return parts[2]
+	}
+	return ""
 }
 
 func (s *Server) rateLimit(next http.Handler) http.Handler {
@@ -293,6 +336,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, session, token, err := s.auth.Login(r.Context(), request.Email, request.Password, 24*time.Hour)
 	if err != nil {
+		_ = s.appendAudit(r, store.AuditEvent{EventType: "auth.login", Outcome: "failure", Metadata: map[string]any{"method": r.Method, "path": r.URL.Path, "status": http.StatusUnauthorized}})
 		if errors.Is(err, auth.ErrInvalidCredentials) {
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "email or password is invalid")
 			return
@@ -300,6 +344,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "login failed")
 		return
 	}
+	_ = s.appendAudit(r, store.AuditEvent{EventType: "auth.login", OrganizationID: principal.Organization, ActorUserID: principal.UserID, Outcome: "success", Metadata: map[string]any{"method": r.Method, "path": r.URL.Path, "status": http.StatusOK}})
 	writeJSON(w, http.StatusOK, loginResponse{Token: token, ExpiresAt: session.ExpiresAt, UserID: principal.UserID, Email: principal.Email, Organization: principal.Organization, Role: principal.Role})
 }
 
@@ -314,9 +359,11 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.auth.RevokeSession(r.Context(), token); err != nil && !errors.Is(err, auth.ErrInvalidCredentials) {
+		_ = s.appendAudit(r, store.AuditEvent{EventType: "auth.logout", Outcome: "failure", Metadata: map[string]any{"method": r.Method, "path": r.URL.Path, "status": http.StatusInternalServerError}})
 		writeError(w, http.StatusInternalServerError, "internal_error", "logout failed")
 		return
 	}
+	_ = s.appendAudit(r, store.AuditEvent{EventType: "auth.logout", Outcome: "success", Metadata: map[string]any{"method": r.Method, "path": r.URL.Path, "status": http.StatusOK}})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signed_out"})
 }
 

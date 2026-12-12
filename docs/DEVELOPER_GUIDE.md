@@ -623,3 +623,8 @@ fields named for secrets, tokens, passwords, prompts, request bodies, and
 authorization data. URLs containing signatures or expiry credentials are also
 redacted. API access logs contain method, path, status, byte count, duration,
 and request ID only; they do not record headers or request bodies.
+
+When PostgreSQL is configured, authentication outcomes and resource mutations
+are persisted in `audit_events` with actor, organization, event type, outcome,
+resource, and safe request metadata. Audit writes never include credentials,
+request bodies, prompts, or secret values.

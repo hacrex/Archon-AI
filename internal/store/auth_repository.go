@@ -27,6 +27,20 @@ type APIKeyStore interface {
 	LookupAPIKey(context.Context, string) (auth.Principal, auth.APIKey, error)
 }
 
+type AuditEvent struct {
+	OrganizationID string
+	ActorUserID    string
+	EventType      string
+	ResourceType   string
+	ResourceID     string
+	Outcome        string
+	Metadata       map[string]any
+}
+
+type AuditStore interface {
+	AppendAuditEvent(context.Context, AuditEvent) error
+}
+
 type OrganizationMembershipStore interface {
 	ListOrganizationMembers(context.Context, string) ([]api.OrganizationMember, error)
 }

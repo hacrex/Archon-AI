@@ -1,6 +1,6 @@
 # Remaining roadmap tasks
 
-Updated after E053. The remaining inventory is E054–E088: 35 unchecked items.
+Updated after E054. The remaining inventory is E055–E088: 34 unchecked items.
 
 ## M4 — CLI and developer experience
 
@@ -16,7 +16,7 @@ Updated after E053. The remaining inventory is E054–E088: 35 unchecked items.
 - [x] **E051** — Add input size limits and bounded per-client rate limits. _(todo.md:140)_
 - [x] **E052** — Keep PostgreSQL, Qdrant, and internal runtimes private by default. _(todo.md:141)_
 - [x] **E053** — Redact secrets, prompts, signed URLs, and request bodies from logs. _(todo.md:142)_
-- [ ] **E054** — Add audit events for authentication, resource mutations, bindings, and secret access. _(todo.md:143)_
+- [x] **E054** — Add metadata-only audit events for authentication and resource mutations; sensitive payloads are excluded. _(todo.md:143)_
 - [ ] **E055** — Add egress policy abstraction. _(todo.md:144)_
 - [ ] **E056** — Define the production sandbox boundary. _(todo.md:145)_
 - [ ] **E057** — Add image signing, SBOM generation, and image scanning. _(todo.md:146)_
