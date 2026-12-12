@@ -61,6 +61,8 @@ type Server struct {
 	auth            authenticationStore
 	idempotencyMu   sync.Mutex
 	idempotencyData map[string]idempotencyRecord
+	rateMu          sync.Mutex
+	rateData        map[string]rateWindow
 }
 
 type idempotencyRecord struct {
@@ -70,6 +72,13 @@ type idempotencyRecord struct {
 	body        []byte
 }
 
+type rateWindow struct {
+	started time.Time
+	count   int
+}
+
+const requestsPerMinute = 120
+
 // New creates an HTTP server. A nil store keeps health and version endpoints
 // available while resource routes return 503 until persistence is configured.
 func New(repositories ...ResourceStore) *Server {
@@ -77,7 +86,7 @@ func New(repositories ...ResourceStore) *Server {
 	if len(repositories) > 0 {
 		repository = repositories[0]
 	}
-	s := &Server{mux: http.NewServeMux(), store: repository, idempotencyData: make(map[string]idempotencyRecord)}
+	s := &Server{mux: http.NewServeMux(), store: repository, idempotencyData: make(map[string]idempotencyRecord), rateData: make(map[string]rateWindow)}
 	if authStore, ok := repository.(authenticationStore); ok {
 		s.auth = authStore
 	}
@@ -87,7 +96,7 @@ func New(repositories ...ResourceStore) *Server {
 
 // NewWithProvisioner creates an API server with the optional Qdrant adapter.
 func NewWithProvisioner(repository ResourceStore, qdrant *provision.Qdrant) *Server {
-	s := &Server{mux: http.NewServeMux(), store: repository, provisioner: qdrant, idempotencyData: make(map[string]idempotencyRecord)}
+	s := &Server{mux: http.NewServeMux(), store: repository, provisioner: qdrant, idempotencyData: make(map[string]idempotencyRecord), rateData: make(map[string]rateWindow)}
 	if authStore, ok := repository.(authenticationStore); ok {
 		s.auth = authStore
 	}
@@ -97,7 +106,38 @@ func NewWithProvisioner(repository ResourceStore, qdrant *provision.Qdrant) *Ser
 
 // Handler returns the server with request ID and structured access-log middleware.
 func (s *Server) Handler() http.Handler {
-	return requestLogging(withRequestID(cors(s.authenticate(s.authorize(s.idempotency(s.mux))))))
+	return requestLogging(withRequestID(cors(s.rateLimit(s.authenticate(s.authorize(s.idempotency(s.mux)))))))
+}
+
+func (s *Server) rateLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/livez" || r.URL.Path == "/readyz" || r.URL.Path == "/v1/version" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		key := r.RemoteAddr
+		if key == "" {
+			key = r.Header.Get("X-Forwarded-For")
+		}
+		if key == "" {
+			key = "unknown"
+		}
+		now := time.Now()
+		s.rateMu.Lock()
+		window := s.rateData[key]
+		if window.started.IsZero() || now.Sub(window.started) >= time.Minute {
+			window = rateWindow{started: now}
+		}
+		window.count++
+		s.rateData[key] = window
+		s.rateMu.Unlock()
+		if window.count > requestsPerMinute {
+			w.Header().Set("Retry-After", "60")
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "request rate limit exceeded")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) idempotency(next http.Handler) http.Handler {
