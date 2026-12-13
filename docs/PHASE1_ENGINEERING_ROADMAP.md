@@ -219,7 +219,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E063** — Add agent invocation, timeout, crash, and dependency metrics. Trusted agent invocations now expose totals, bounded outcome-kind counters, and duration histograms, including timeout and crash outcomes. _(todo.md:155)_
 - [x] **E064** — Add trace/request correlation. The API preserves or generates `X-Request-ID` and `X-Trace-ID`, propagates both through request context, and emits both in structured access logs. _(todo.md:156)_
 - [x] **E065** — Add backup and restore runbooks. Added `docs/OPERATIONS_BACKUP_RESTORE.md` covering PostgreSQL dumps, Qdrant snapshots, migration and image rollback boundaries, validation, retention, and data-loss warnings. _(todo.md:157)_
-- [ ] **E066** — Add failure-injection tests for PostgreSQL, Qdrant, and agent processes. _(todo.md:158)_
+- [x] **E066** — Add failure-injection tests for PostgreSQL, Qdrant, and agent processes. Added deterministic unavailable-PostgreSQL and unavailable-Qdrant tests plus the existing bounded agent timeout/crash tests, documented in `docs/FAILURE_INJECTION_TESTING.md`. _(todo.md:158)_
 - [x] **E067** — Add operational dashboards after metric names stabilize. Added the versioned Grafana dashboard at `Monitoring-and-Logging/dashboards/archon-overview.json` for API, reconciliation, outbox, and Qdrant signals. _(todo.md:159)_
 - [ ] **E068** — Define CRD projection from the core v1 resource model. _(todo.md:165)_
 - [ ] **E069** — Implement controller/reconciler interfaces shared with local mode. _(todo.md:166)_

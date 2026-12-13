@@ -248,3 +248,16 @@ func TestQdrantMetricsRecordHealthAndQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestFailureInjectionQdrantUnavailable(t *testing.T) {
+	qdrant, err := NewQdrant("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	qdrant.MaxAttempts = 1
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := qdrant.Health(ctx); err == nil {
+		t.Fatal("expected Qdrant health failure")
+	}
+}
