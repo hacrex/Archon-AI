@@ -1,6 +1,6 @@
 # Remaining roadmap tasks
 
-Updated after E080. The remaining inventory is E081–E088: 8 unchecked items.
+Updated after E081. The remaining inventory is E082–E088: 7 unchecked items.
 
 ## M4 — CLI and developer experience
 
@@ -52,7 +52,7 @@ Updated after E080. The remaining inventory is E081–E088: 8 unchecked items.
 
 - [x] **E079** — Object storage and signed URLs. Added a backend-neutral HMAC-SHA256 signer with bounded TTLs, method binding, safe object paths, constant-time verification, focused tests, and `docs/OBJECT_STORAGE.md`; provider adapters remain a later integration boundary. _(todo.md:179)_
 - [x] **E080** — Model gateway and token accounting. Added a provider-neutral gateway, deterministic fallback token estimation, and bounded in-memory usage ledger with quota enforcement; durable billing remains an integration boundary. _(todo.md:180)_
-- [ ] **E081** — Knowledge/RAG pipelines. _(todo.md:181)_
+- [x] **E081** — Knowledge/RAG pipelines. Added deterministic document chunking and bounded in-memory lexical retrieval as a dependency-free local pipeline boundary; embedding and durable vector adapters remain replaceable. _(todo.md:181)_
 - [ ] **E082** — Tracing and evaluation suites. _(todo.md:182)_
 - [ ] **E083** — Guardrails and human approvals. _(todo.md:183)_
 - [ ] **E084** — MCP server hosting. _(todo.md:184)_
