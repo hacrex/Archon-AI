@@ -232,7 +232,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [ ] **E076** — Add backup/restore controllers. _(todo.md:173)_
 - [ ] **E077** — Add gVisor runtime integration. _(todo.md:174)_
 - [ ] **E078** — Add HA installation documentation and tested Helm releases. _(todo.md:175)_
-- [ ] **E079** — Object storage and signed URLs. _(todo.md:179)_
+- [x] **E079** — Object storage and signed URLs. Added a backend-neutral HMAC-SHA256 signed-URL primitive with method binding, bounded expiry, safe bucket/key validation, constant-time verification, tests, and adapter-boundary documentation. _(todo.md:179)_
 - [ ] **E080** — Model gateway and token accounting. _(todo.md:180)_
 - [ ] **E081** — Knowledge/RAG pipelines. _(todo.md:181)_
 - [ ] **E082** — Tracing and evaluation suites. _(todo.md:182)_

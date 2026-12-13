@@ -1,6 +1,6 @@
 # Remaining roadmap tasks
 
-Updated after E066. The remaining inventory is E068–E088: 21 unchecked items.
+Updated after E079. The remaining inventory is E080–E088: 9 unchecked items.
 
 ## M4 — CLI and developer experience
 
@@ -50,7 +50,7 @@ Updated after E066. The remaining inventory is E068–E088: 21 unchecked items.
 
 ## M8 — Later platform capabilities
 
-- [ ] **E079** — Object storage and signed URLs. _(todo.md:179)_
+- [x] **E079** — Object storage and signed URLs. Added a backend-neutral HMAC-SHA256 signer with bounded TTLs, method binding, safe object paths, constant-time verification, focused tests, and `docs/OBJECT_STORAGE.md`; provider adapters remain a later integration boundary. _(todo.md:179)_
 - [ ] **E080** — Model gateway and token accounting. _(todo.md:180)_
 - [ ] **E081** — Knowledge/RAG pipelines. _(todo.md:181)_
 - [ ] **E082** — Tracing and evaluation suites. _(todo.md:182)_
