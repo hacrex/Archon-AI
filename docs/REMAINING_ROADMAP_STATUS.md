@@ -1,6 +1,6 @@
 # Remaining roadmap tasks
 
-Updated after E062. The remaining inventory is E063–E088: 26 unchecked items.
+Updated after E067. The remaining inventory is E063–E066 and E068–E088: 25 unchecked items.
 
 ## M4 — CLI and developer experience
 
@@ -32,7 +32,7 @@ Updated after E062. The remaining inventory is E063–E088: 26 unchecked items.
 - [ ] **E064** — Add trace/request correlation. _(todo.md:156)_
 - [ ] **E065** — Add backup and restore runbooks. _(todo.md:157)_
 - [ ] **E066** — Add failure-injection tests for PostgreSQL, Qdrant, and agent processes. _(todo.md:158)_
-- [ ] **E067** — Add operational dashboards after metric names stabilize. _(todo.md:159)_
+- [x] **E067** — Add operational dashboards after metric names stabilize. Added the versioned Grafana dashboard at `Monitoring-and-Logging/dashboards/archon-overview.json` for API, reconciliation, outbox, and Qdrant signals. _(todo.md:159)_
 
 ## M7 — Kubernetes and production expansion
 

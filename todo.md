@@ -156,7 +156,7 @@
 - [ ] Add trace/request correlation.
 - [ ] Add backup and restore runbooks.
 - [ ] Add failure-injection tests for PostgreSQL, Qdrant, and agent processes.
-- [ ] Add operational dashboards after metric names stabilize.
+- [x] Add operational dashboards after metric names stabilize.
 
 ## 9. Kubernetes and production expansion
 
