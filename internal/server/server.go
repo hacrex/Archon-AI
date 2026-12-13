@@ -28,6 +28,7 @@ import (
 
 const maxJSONBody = 1 << 20
 const requestIDHeader = "X-Request-ID"
+const traceIDHeader = "X-Trace-ID"
 
 type ResourceStore interface {
 	CreateProject(context.Context, *api.Project) error
@@ -1157,6 +1158,7 @@ func writeJSON(w http.ResponseWriter, code int, value any) {
 }
 
 type requestIDKey struct{}
+type traceIDKey struct{}
 
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1164,12 +1166,26 @@ func withRequestID(next http.Handler) http.Handler {
 		if id == "" || len(id) > 128 {
 			id = newRequestID()
 		}
+		traceID := strings.TrimSpace(r.Header.Get(traceIDHeader))
+		if traceID == "" || len(traceID) > 128 {
+			traceID = id
+		}
 		w.Header().Set(requestIDHeader, id)
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id)))
+		w.Header().Set(traceIDHeader, traceID)
+		ctx := context.WithValue(r.Context(), requestIDKey{}, id)
+		ctx = context.WithValue(ctx, traceIDKey{}, traceID)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
 func requestIDFrom(w http.ResponseWriter) string { return w.Header().Get(requestIDHeader) }
+
+func traceIDFrom(r *http.Request) string {
+	if value, ok := r.Context().Value(traceIDKey{}).(string); ok {
+		return value
+	}
+	return r.Header.Get(traceIDHeader)
+}
 
 func newRequestID() string {
 	var raw [16]byte
@@ -1212,7 +1228,7 @@ func requestLogging(metrics *apiMetrics, next http.Handler) http.Handler {
 			status = http.StatusOK
 		}
 		metrics.observeRequest(r.Method, r.URL.Path, status, time.Since(started))
-		log.Printf(`{"request_id":%q,"method":%q,"path":%q,"status":%d,"bytes":%d,"duration_ms":%d}`,
-			r.Header.Get(requestIDHeader), r.Method, r.URL.Path, status, lw.bytes, time.Since(started).Milliseconds())
+		log.Printf(`{"request_id":%q,"trace_id":%q,"method":%q,"path":%q,"status":%d,"bytes":%d,"duration_ms":%d}`,
+			r.Header.Get(requestIDHeader), traceIDFrom(r), r.Method, r.URL.Path, status, lw.bytes, time.Since(started).Milliseconds())
 	})
 }

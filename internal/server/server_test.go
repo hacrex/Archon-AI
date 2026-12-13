@@ -194,6 +194,9 @@ func TestHealthReadinessAndRequestID(t *testing.T) {
 		if response.Header().Get("X-Request-ID") == "" {
 			t.Fatalf("%s did not return a request ID", path)
 		}
+		if response.Header().Get("X-Trace-ID") == "" {
+			t.Fatalf("%s did not return a trace ID", path)
+		}
 	}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/livez", nil)
@@ -201,6 +204,13 @@ func TestHealthReadinessAndRequestID(t *testing.T) {
 	srv.Handler().ServeHTTP(response, request)
 	if response.Header().Get("X-Request-ID") != "client-request-123" {
 		t.Fatalf("request ID was not preserved: %q", response.Header().Get("X-Request-ID"))
+	}
+	request = httptest.NewRequest(http.MethodGet, "/livez", nil)
+	request.Header.Set("X-Trace-ID", "trace-456")
+	response = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, request)
+	if response.Header().Get("X-Trace-ID") != "trace-456" {
+		t.Fatalf("trace ID was not preserved: %q", response.Header().Get("X-Trace-ID"))
 	}
 }
 

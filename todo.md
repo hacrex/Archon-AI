@@ -153,7 +153,7 @@
 - [x] Add outbox backlog and publish-failure metrics.
 - [x] Add Qdrant health and query metrics.
 - [x] Add agent invocation, timeout, crash, and dependency metrics.
-- [ ] Add trace/request correlation.
+- [x] Add trace/request correlation.
 - [ ] Add backup and restore runbooks.
 - [ ] Add failure-injection tests for PostgreSQL, Qdrant, and agent processes.
 - [x] Add operational dashboards after metric names stabilize.
