@@ -177,7 +177,7 @@ Start only after the Phase 1 local definition of done is met.
 ## 10. Later platform capabilities
 
 - [x] Object storage and signed URLs. Added a backend-neutral HMAC-SHA256 signer with bounded TTLs, method binding, safe object paths, constant-time verification, and focused tests/documentation; provider adapters remain a later integration boundary.
-- [ ] Model gateway and token accounting.
+- [x] Model gateway and token accounting. Added a provider-neutral gateway, deterministic fallback token estimation, and bounded in-memory usage ledger with quota enforcement; durable billing remains an integration boundary.
 - [ ] Knowledge/RAG pipelines.
 - [ ] Tracing and evaluation suites.
 - [ ] Guardrails and human approvals.

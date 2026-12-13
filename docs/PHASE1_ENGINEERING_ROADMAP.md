@@ -233,7 +233,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [ ] **E077** — Add gVisor runtime integration. _(todo.md:174)_
 - [ ] **E078** — Add HA installation documentation and tested Helm releases. _(todo.md:175)_
 - [x] **E079** — Object storage and signed URLs. Added a backend-neutral HMAC-SHA256 signed-URL primitive with method binding, bounded expiry, safe bucket/key validation, constant-time verification, tests, and adapter-boundary documentation. _(todo.md:179)_
-- [ ] **E080** — Model gateway and token accounting. _(todo.md:180)_
+- [x] **E080** — Model gateway and token accounting. Added a provider-neutral gateway, deterministic fallback token estimation, and bounded in-memory usage ledger with quota enforcement. _(todo.md:180)_
 - [ ] **E081** — Knowledge/RAG pipelines. _(todo.md:181)_
 - [ ] **E082** — Tracing and evaluation suites. _(todo.md:182)_
 - [ ] **E083** — Guardrails and human approvals. _(todo.md:183)_
