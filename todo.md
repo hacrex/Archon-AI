@@ -180,7 +180,7 @@ Start only after the Phase 1 local definition of done is met.
 - [x] Model gateway and token accounting. Added a provider-neutral gateway, deterministic fallback token estimation, and bounded in-memory usage ledger with quota enforcement; durable billing remains an integration boundary.
 - [x] Knowledge/RAG pipelines. Added deterministic document chunking and bounded in-memory lexical retrieval as a dependency-free local pipeline boundary; embedding and durable vector adapters remain replaceable.
 - [x] Tracing and evaluation suites. Added in-process trace/span recording and deterministic evaluation cases with per-case results and pass-rate summaries; exporters remain integration boundaries.
-- [ ] Guardrails and human approvals.
+- [x] Guardrails and human approvals. Added ordered guardrail decisions and scoped, expiring, single-use approval tokens; durable audit and identity workflows remain integration boundaries.
 - [ ] MCP server hosting.
 - [ ] Budgets and quotas.
 - [ ] Additional vector engines.

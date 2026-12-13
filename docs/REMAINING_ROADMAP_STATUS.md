@@ -1,6 +1,6 @@
 # Remaining roadmap tasks
 
-Updated after E082. The remaining inventory is E083–E088: 6 unchecked items.
+Updated after E083. The remaining inventory is E084–E088: 5 unchecked items.
 
 ## M4 — CLI and developer experience
 
@@ -54,7 +54,7 @@ Updated after E082. The remaining inventory is E083–E088: 6 unchecked items.
 - [x] **E080** — Model gateway and token accounting. Added a provider-neutral gateway, deterministic fallback token estimation, and bounded in-memory usage ledger with quota enforcement; durable billing remains an integration boundary. _(todo.md:180)_
 - [x] **E081** — Knowledge/RAG pipelines. Added deterministic document chunking and bounded in-memory lexical retrieval as a dependency-free local pipeline boundary; embedding and durable vector adapters remain replaceable. _(todo.md:181)_
 - [x] **E082** — Tracing and evaluation suites. Added in-process trace/span recording and deterministic evaluation cases with per-case results and pass-rate summaries; exporters remain integration boundaries. _(todo.md:182)_
-- [ ] **E083** — Guardrails and human approvals. _(todo.md:183)_
+- [x] **E083** — Guardrails and human approvals. Added ordered guardrail decisions and scoped, expiring, single-use approval tokens; durable audit and identity workflows remain integration boundaries. _(todo.md:183)_
 - [ ] **E084** — MCP server hosting. _(todo.md:184)_
 - [ ] **E085** — Budgets and quotas. _(todo.md:185)_
 - [ ] **E086** — Additional vector engines. _(todo.md:186)_
