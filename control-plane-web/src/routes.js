@@ -52,7 +52,7 @@ export function overview(state) {
     <section class="panel">
       <div class="panel-heading"><div><h2>System health</h2><p>Control-plane and data-plane status are shown separately.</p></div><a class="panel-link" href="#/operations">View operations ↗</a></div>
       <div class="health-split">
-        <div class="health-card"><h3>Control plane</h3><div class="health-title"><span class="health-dot"></span>Operational</div><p>Node.js API and in-memory control plane store are responding.</p><div class="meter"><span style="width:99%"></span></div><div class="meter-label"><span>Availability</span><b class="num">99.9%</b></div></div>
+        <div class="health-card"><h3>Control plane</h3><div class="health-title"><span class="health-dot"></span>Operational</div><p>Node.js API and SQLite durable store are responding.</p><div class="meter"><span style="width:99%"></span></div><div class="meter-label"><span>Availability</span><b class="num">99.9%</b></div></div>
         <div class="health-card"><h3>Data plane</h3><div class="health-title"><span class="health-dot ${dataPlane.connected ? '' : 'amber'}"></span>${dataPlane.connected ? 'Connected' : 'Needs connection'}</div><p>${dataPlane.connected ? `Cluster endpoint: ${esc(dataPlane.endpoint)}` : 'Connect a K3s cluster to reconcile workloads beyond local preview.'}</p><div class="meter"><span class="${dataPlane.connected ? '' : 'amber'}" style="width:${Math.round((dataPlane.checksPassed / dataPlane.checksTotal) * 100)}%"></span></div><div class="meter-label"><span>Cluster readiness</span><b class="num">${dataPlane.checksPassed} / ${dataPlane.checksTotal} checks</b></div></div>
       </div>
     </section>
@@ -348,8 +348,12 @@ export function audit(state) {
 }
 
 export function settings(state) {
+  const cp = state.clusterStatus?.controlPlane || {};
+  const boot = state.bootstrapStatus || {};
+  const vaultMode = state.vaultMode || cp.vaultMode || boot.vaultMode || 'ephemeral-local';
+  const signingMode = cp.signingKeyMode || boot.signingKeyMode || 'ephemeral-local';
   return `${pageHead('GOVERN / SETTINGS', 'Settings', 'Configure the selected organization and project defaults without exposing credentials.')}
-  <section class="panel">
+  <section class="panel" style="margin-bottom:18px">
     <div class="settings-list">
       <div class="settings-row">
         <div><h3>Organization profile</h3><p>${esc(state.settings.organizationName)} · ${esc(state.settings.organizationId)}</p></div>
@@ -362,6 +366,23 @@ export function settings(state) {
       <div class="settings-row">
         <div><h3>Preview capabilities</h3><p>Show capability guidance banners in the console</p></div>
         <button type="button" class="switch ${state.settings.showPreviewCapabilities ? 'on' : ''}" data-action="toggle-preview" role="switch" aria-checked="${state.settings.showPreviewCapabilities ? 'true' : 'false'}" aria-label="Toggle preview capabilities"><span></span></button>
+      </div>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Persistence & cryptographic configuration</h2><p>Environment-backed keys keep secrets and signed URLs valid across restarts.</p></div><a class="button small" href="#/secrets">Open Secrets Vault</a></div>
+    <div class="settings-list">
+      <div class="settings-row">
+        <div><h3>Control-plane database</h3><p>${esc(cp.runtime || 'Node.js Express + SQLite (durable)')}</p></div>
+        <span class="tag">SQLITE DURABLE</span>
+      </div>
+      <div class="settings-row">
+        <div><h3>Secrets Vault encryption (ARCHON_VAULT_KEY)</h3><p>${vaultMode === 'env-configured' ? 'Configured from environment for persistent AES-256-GCM decryption.' : 'Using ephemeral local key — set ARCHON_VAULT_KEY in production.'}</p></div>
+        <span class="tag">${esc(vaultMode.toUpperCase())}</span>
+      </div>
+      <div class="settings-row">
+        <div><h3>Signed URL key (ARCHON_STORAGE_SIGNING_SECRET)</h3><p>${signingMode === 'env-configured' ? 'Configured from environment for persistent HMAC-SHA256 signatures.' : 'Using ephemeral local key — set ARCHON_STORAGE_SIGNING_SECRET to preserve URLs across restarts.'}</p></div>
+        <span class="tag">${esc(signingMode.toUpperCase())}</span>
       </div>
     </div>
   </section>`;

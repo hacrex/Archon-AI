@@ -20,6 +20,14 @@ function authHeaders(token, extra = {}) {
   return { Authorization: `Bearer ${token}`, ...extra };
 }
 
+export function getBootstrapStatus() {
+  return request('/v1/auth/bootstrap-status');
+}
+
+export function bootstrapOwner(payload) {
+  return request('/v1/auth/bootstrap', { method: 'POST', body: JSON.stringify(payload) });
+}
+
 export function login(email, password) {
   return request('/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
 }
@@ -317,5 +325,26 @@ export function testModel(token, projectName, alias, prompt) {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify({ prompt }),
+  });
+}
+
+export function listSecrets(token, projectName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/secrets`, {
+    headers: authHeaders(token),
+  });
+}
+
+export function upsertSecret(token, projectName, secret) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/secrets`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(secret),
+  });
+}
+
+export function deleteSecret(token, projectName, secretName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/secrets/${encodeURIComponent(secretName)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
   });
 }

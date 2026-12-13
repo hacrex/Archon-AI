@@ -104,7 +104,7 @@ export function storageView(state) {
   <div class="split-workbench">
     <section class="panel">
       <div class="panel-heading">
-        <div><h2>Storage buckets</h2><p>${state.buckets.length} buckets · MemoryStore preview</p></div>
+        <div><h2>Storage buckets</h2><p>${state.buckets.length} buckets · SQLite durable store</p></div>
         <button class="button small primary" data-action="new-bucket">＋ Create bucket</button>
       </div>
       ${
@@ -294,6 +294,52 @@ export function modelsView(state) {
             </table>
           </div>`
         : `<div class="empty-state"><div class="empty-mark">◎</div><h3>No model endpoints connected</h3><p>Register an Ollama, vLLM, or OpenAI-compatible model endpoint to bind into your AgentFunctions.</p><button class="button primary" data-action="new-model">＋ Connect model</button></div>`
+    }
+  </section>`;
+}
+
+export function secretsView(state) {
+  const project = state.selectedProject || state.projects[0]?.metadata?.name || '';
+  const vaultMode = state.vaultMode || state.bootstrapStatus?.vaultMode || 'ephemeral-local';
+  const envConfigured = vaultMode === 'env-configured';
+  const banner = envConfigured
+    ? `<div class="key-reveal" style="margin-bottom:18px"><div><strong>AES-256-GCM Vault active (ARCHON_VAULT_KEY configured)</strong><span>Secrets are encrypted at rest in SQLite and remain write-only across restarts.</span></div><span class="tag">ENV CONFIGURED</span></div>`
+    : `<div class="planned-banner"><span>⚿</span><div><strong>Ephemeral Vault Key (local preview)</strong>Set <code>ARCHON_VAULT_KEY</code> in your environment so encrypted secrets stay decryptable across server restarts. Values are stored encrypted with AES-256-GCM and never returned after save.</div></div>`;
+
+  return `${pageHead('BUILD / SECRETS', 'Project Secrets Vault', `Store write-only LLM API keys, webhook tokens, and integration credentials encrypted at rest for ${project || 'your project'}.`, 'new-secret')}
+  ${banner}
+  <section class="panel">
+    <div class="panel-heading">
+      <div><h2>Encrypted secrets</h2><p>${state.secrets.length} configured in ${esc(project || 'none')} · plaintext values are never exposed after save</p></div>
+      <button class="button small primary" data-action="new-secret">＋ Add secret</button>
+    </div>
+    ${
+      state.secrets.length
+        ? `<div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Name</th><th>Description</th><th>Updated by</th><th>Updated</th><th>State</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${state.secrets
+                  .map(
+                    (s) => `<tr>
+                      <td class="mono"><strong>${esc(s.name)}</strong></td>
+                      <td class="muted wrap-cell">${esc(s.description || '—')}</td>
+                      <td class="muted">${esc(s.createdBy || 'system')}</td>
+                      <td class="muted num">${formatTimeAgo(s.updatedAt)}</td>
+                      <td>${status('Active')}</td>
+                      <td>
+                        <div class="row-actions">
+                          <button class="button small" data-action="rotate-secret" data-name="${esc(s.name)}" data-description="${esc(s.description || '')}">Rotate</button>
+                          <button class="button small danger" data-action="delete-secret" data-name="${esc(s.name)}">Delete</button>
+                        </div>
+                      </td>
+                    </tr>`,
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+        : `<div class="empty-state"><div class="empty-mark">⚿</div><h3>No project secrets yet</h3><p>Add an encrypted API key such as <code>OPENAI_API_KEY</code> or <code>QDRANT_API_KEY</code> for ${esc(project || 'this project')}.</p><button class="button primary" data-action="new-secret">＋ Add secret</button></div>`
     }
   </section>`;
 }

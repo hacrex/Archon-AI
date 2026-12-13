@@ -21,10 +21,10 @@ This is the step-by-step launch checklist for the active Node.js control plane (
 
 Goal: Eliminate data loss on server restart and manage project credentials safely.
 
-- [ ] **1.1 Persistent Control-Plane Store**: Replace in-memory `Map`/`Array` stores in `server.js` with durable database persistence (PostgreSQL via `pg`/Drizzle or disk/managed DB) for users, sessions, API keys, projects, databases, buckets, functions, models, allocations, operations, and audit logs.
-- [ ] **1.2 Project Secrets Vault**: Add encrypted-at-rest secrets CRUD (`/v1/projects/:name/secrets`) and UI (`#/secrets` or project settings) so LLM API keys and tool tokens are stored encrypted, write-only, and redacted from logs/audit events.
-- [ ] **1.3 Persistent Signing Key**: Require `ARCHON_STORAGE_SIGNING_SECRET` (or persist an auto-generated secret securely) so HMAC-SHA256 signed URLs survive restarts.
-- [ ] **1.4 First-Run Bootstrap Mode**: Gate seeded `demo` / `hacrex` accounts behind `ARCHON_DEMO_MODE=true` (local preview only) and support clean first-admin setup on fresh production installs.
+- [x] **1.1 Persistent Control-Plane Store**: Replace in-memory `Map`/`Array` stores in `server.js` with durable SQLite persistence (`lib/db.js`, WAL mode) for users, sessions, API keys, projects, databases, buckets, functions, models, allocations, operations, and audit logs.
+- [x] **1.2 Project Secrets Vault**: Add AES-256-GCM encrypted-at-rest secrets CRUD (`/v1/projects/:name/secrets`) and UI (`#/secrets`) so LLM API keys and tool tokens are stored encrypted, write-only, and redacted from logs/audit events.
+- [x] **1.3 Persistent Signing Key**: Support `ARCHON_STORAGE_SIGNING_SECRET` and `ARCHON_VAULT_KEY` via environment variables (with local preview fallback and status indicators in Settings and Vault).
+- [x] **1.4 First-Run Bootstrap Mode**: Gate seeded `demo` account behind `ARCHON_DEMO_MODE`, support `ARCHON_ADMIN_PASSWORD`, and provide a first-run owner claim setup (`POST /v1/auth/bootstrap`) when no users exist.
 
 ---
 

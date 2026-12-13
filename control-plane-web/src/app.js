@@ -2,7 +2,7 @@ import { state } from './state.js';
 import * as api from './api.js';
 import { modal, toast, esc } from './components.js';
 import { resources, operations, admin, audit, settings, overview } from './routes.js';
-import { databasesView, storageView, functionsView, modelsView } from './services-routes.js';
+import { databasesView, storageView, functionsView, modelsView, secretsView } from './services-routes.js';
 import { loginScreen, liveProjects } from './live-routes.js';
 
 function toYaml(obj, indent = 0) {
@@ -34,6 +34,7 @@ export function boot() {
     storage: () => storageView(state),
     functions: () => functionsView(state),
     models: () => modelsView(state),
+    secrets: () => secretsView(state),
     resources: () => resources(state),
     operations: () => operations(state),
     admin: () => admin(state),
@@ -94,7 +95,6 @@ export function boot() {
   function handleUnauthorized(error) {
     if (error.status === 401) {
       state.token = '';
-      sessionStorage.removeItem('archon_token');
       state.authError = 'Your session expired. Please sign in again.';
     }
   }
@@ -135,6 +135,7 @@ export function boot() {
       state.bucketObjects = [];
       state.functions = [];
       state.models = [];
+      state.secrets = [];
       state.allocations = [];
       state.resources = state.projects.map((p) => ({
         name: p.metadata?.name || 'unnamed',
@@ -149,17 +150,20 @@ export function boot() {
     state.databasesLoading = true;
     state.databasesError = '';
     try {
-      const [dbRes, bucketRes, fnRes, modelRes, allocRes] = await Promise.all([
+      const [dbRes, bucketRes, fnRes, modelRes, secretRes, allocRes] = await Promise.all([
         api.listDatabases(state.token, projectName),
         api.listBuckets(state.token, projectName),
         api.listFunctions(state.token, projectName),
         api.listModels(state.token, projectName),
+        api.listSecrets(state.token, projectName),
         api.listAllocations(state.token, projectName),
       ]);
       state.databases = dbRes.items || [];
       state.buckets = bucketRes.items || [];
       state.functions = fnRes.items || [];
       state.models = modelRes.items || [];
+      state.secrets = secretRes.items || [];
+      state.vaultMode = secretRes.vaultMode || state.vaultMode;
       state.allocations = allocRes.items || [];
 
       if (!state.selectedDatabase || !state.databases.some((d) => d.metadata?.name === state.selectedDatabase)) {
@@ -269,14 +273,23 @@ export function boot() {
     state.clusterStatus = clusterRes;
   }
 
+  async function loadBootstrapStatus() {
+    try {
+      state.bootstrapStatus = await api.getBootstrapStatus();
+      if (state.bootstrapStatus?.vaultMode) state.vaultMode = state.bootstrapStatus.vaultMode;
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
   async function loadSession() {
+    await loadBootstrapStatus();
     if (!state.token) return render();
     try {
       state.user = await api.me(state.token);
       await loadControlPlaneData();
     } catch (error) {
       state.token = '';
-      sessionStorage.removeItem('archon_token');
       state.authError = error.status === 401 ? 'Your session expired. Please sign in again.' : error.message;
     }
     render();
@@ -326,6 +339,29 @@ export function boot() {
     const submit = form.querySelector('button[type="submit"]');
     const errBox = form.querySelector('.form-error');
 
+    if (formName === 'bootstrap') {
+      state.authLoading = true;
+      state.authError = '';
+      render();
+      try {
+        const result = await api.bootstrapOwner({
+          displayName: values.displayName,
+          username: values.username,
+          email: values.email,
+          password: values.password,
+        });
+        state.token = result.token;
+        state.authLoading = false;
+        await loadSession();
+        toast('Owner account created');
+      } catch (error) {
+        state.authLoading = false;
+        state.authError = error.message;
+        render();
+      }
+      return;
+    }
+
     if (formName === 'login') {
       state.authLoading = true;
       state.authError = '';
@@ -333,7 +369,6 @@ export function boot() {
       try {
         const result = await api.login(values.email, values.password);
         state.token = result.token;
-        sessionStorage.setItem('archon_token', result.token);
         state.authLoading = false;
         await loadSession();
       } catch (error) {
@@ -519,6 +554,18 @@ export function boot() {
         await refreshOperationsAndAudit();
         document.querySelector('#modal-root').innerHTML = '';
         toast('Default project settings updated');
+      } else if (formName === 'secret') {
+        const projectName = values.project || state.selectedProject;
+        await api.upsertSecret(state.token, projectName, {
+          name: String(values.name || '').trim().toUpperCase(),
+          value: values.value,
+          description: values.description || '',
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadProjectResources(projectName);
+        await refreshOperationsAndAudit();
+        location.hash = '#/secrets';
+        toast(`Secret "${String(values.name || '').trim().toUpperCase()}" encrypted and saved`);
       }
       render();
     } catch (error) {
@@ -562,8 +609,8 @@ export function boot() {
       try { await api.logout(state.token); } catch (_) { /* ignore */ }
       state.token = '';
       state.user = null;
-      sessionStorage.removeItem('archon_token');
       document.querySelector('#modal-root').innerHTML = '';
+      await loadBootstrapStatus();
       render();
     }
 
@@ -598,6 +645,7 @@ export function boot() {
         ...state.buckets.map((b) => ({ label: b.metadata.name, kind: `StorageBucket (${b.spec.visibility})`, route: '#/storage' })),
         ...state.functions.map((f) => ({ label: f.metadata.name, kind: `AgentFunction (${f.spec.runtime})`, route: '#/functions' })),
         ...state.models.map((m) => ({ label: m.metadata.alias, kind: `ModelEndpoint (${m.spec.provider})`, route: '#/models' })),
+        ...state.secrets.map((s) => ({ label: s.name, kind: 'ProjectSecret (AES-256-GCM)', route: '#/secrets' })),
         ...state.members.map((m) => ({ label: m.email, kind: `Member (${m.role})`, route: '#/admin' })),
       ];
       modal(
@@ -974,6 +1022,43 @@ export function boot() {
     if (action === 'dismiss-model-result') {
       state.lastModelResult = null;
       render();
+    }
+
+    if (action === 'new-secret' || action === 'rotate-secret') {
+      if (!state.projects.length) {
+        modal('Create a project first', '<p>Create a project before storing project secrets.</p>');
+        return;
+      }
+      const activeName = state.selectedProject || state.projects[0].metadata.name;
+      const isRotate = action === 'rotate-secret';
+      const secretName = target.dataset.name || '';
+      const secretDesc = target.dataset.description || '';
+      modal(
+        isRotate ? `Rotate secret · ${secretName}` : 'Add encrypted secret',
+        `<form data-form="secret" class="auth-form">
+          <label>Project<select name="project">${state.projects
+            .map((p) => `<option value="${esc(p.metadata.name)}" ${p.metadata.name === activeName ? 'selected' : ''}>${esc(p.metadata.name)}</option>`)
+            .join('')}</select></label>
+          <label>Secret name (UPPER_SNAKE_CASE)<input name="name" required pattern="[A-Z][A-Z0-9_]{1,63}" value="${esc(secretName)}" ${isRotate ? 'readonly' : ''} placeholder="OPENAI_API_KEY"></label>
+          <label>${isRotate ? 'New secret value' : 'Secret value (write-only)'}<input name="value" type="password" required autocomplete="new-password" placeholder="sk-..."></label>
+          <label>Description (optional)<input name="description" value="${esc(secretDesc)}" placeholder="Provider API key for chat-llm"></label>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">${isRotate ? 'Rotate secret' : 'Encrypt & save'}</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'delete-secret') {
+      try {
+        await api.deleteSecret(state.token, state.selectedProject, target.dataset.name);
+        await loadProjectResources(state.selectedProject);
+        await refreshOperationsAndAudit();
+        toast(`Secret "${target.dataset.name}" deleted`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
     }
 
     if (action === 'delete-database') {

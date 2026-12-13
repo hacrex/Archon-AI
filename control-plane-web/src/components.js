@@ -33,6 +33,7 @@ export function pageHead(eyebrow, title, description, action = '') {
     'new-bucket': 'Create bucket',
     'new-function': 'Deploy function',
     'new-model': 'Connect model',
+    'new-secret': 'Add secret',
     'new-api-key': 'New API key',
     'run-cluster-check': 'Run checks',
     'export-audit': 'Export JSON',
