@@ -183,3 +183,25 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatal("expected invalid entrypoint")
 	}
 }
+
+func TestRunRecordsInvocationMetrics(t *testing.T) {
+	metrics := NewMetrics()
+	source := t.TempDir()
+	writeHandler(t, source, "    return {'ok': True}")
+	if _, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle", Metrics: metrics}, Request{}); err != nil {
+		t.Fatal(err)
+	}
+	writeHandler(t, source, "    raise RuntimeError('boom')")
+	if _, err := Run(context.Background(), Config{SourceDir: source, Entrypoint: "app:handle", Metrics: metrics}, Request{}); err == nil {
+		t.Fatal("expected crash")
+	}
+	total, successes, kinds := metrics.Snapshot()
+	if total != 2 || successes != 1 || kinds["success"] != 1 || kinds["crash"] != 1 {
+		t.Fatalf("unexpected metrics: total=%d successes=%d kinds=%#v", total, successes, kinds)
+	}
+	var output strings.Builder
+	metrics.WritePrometheus(&output)
+	if !strings.Contains(output.String(), "archon_agent_invocation_outcomes_total{kind=\"crash\"} 1") {
+		t.Fatalf("crash metric missing:\n%s", output.String())
+	}
+}

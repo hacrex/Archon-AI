@@ -100,6 +100,7 @@ type Config struct {
 	EnvAllowlist []string
 	Env          []string
 	Timeout      time.Duration
+	Metrics      *Metrics
 }
 
 var defaultEnvAllowlist = []string{
@@ -114,7 +115,13 @@ var defaultEnvAllowlist = []string{
 }
 
 // Run invokes one trusted Python handler and decodes its JSON response.
-func Run(ctx context.Context, config Config, request Request) (Result, error) {
+func Run(ctx context.Context, config Config, request Request) (result Result, runErr error) {
+	started := time.Now()
+	metrics := config.Metrics
+	if metrics == nil {
+		metrics = DefaultMetrics
+	}
+	defer func() { metrics.observe(time.Since(started), runErr) }()
 	if config.Timeout <= 0 {
 		config.Timeout = 30 * time.Second
 	}
