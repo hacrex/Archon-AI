@@ -209,3 +209,42 @@ func TestQdrantConformanceRejectsInvalidInputs(t *testing.T) {
 		t.Fatal("NewQdrant accepted an invalid URL")
 	}
 }
+
+func TestQdrantMetricsRecordHealthAndQueries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/readyz":
+			w.WriteHeader(http.StatusOK)
+		case "/collections/archon_support-bot_docs-index/points/search":
+			_, _ = w.Write([]byte(`{"result":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	qdrant, err := NewQdrant(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := &api.DatabaseInstance{Metadata: api.Metadata{Name: "docs-index", Project: "support-bot"}, Spec: api.DatabaseSpec{Engine: "qdrant"}}
+	if err := qdrant.Health(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := qdrant.Query(context.Background(), instance, []float64{0.1}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := qdrant.Query(context.Background(), instance, nil, 1); err == nil {
+		t.Fatal("expected invalid query failure")
+	}
+	var output strings.Builder
+	qdrant.Metrics().WritePrometheus(&output)
+	for _, want := range []string{
+		"archon_qdrant_health_checks_total 1",
+		"archon_qdrant_queries_total 2",
+		"archon_qdrant_query_failures_total 1",
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("metrics missing %q in:\n%s", want, output.String())
+		}
+	}
+}

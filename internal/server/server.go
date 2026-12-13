@@ -632,6 +632,9 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) metricsHandler(w http.ResponseWriter, _ *http.Request) {
 	s.metrics.writePrometheus(w)
+	if s.provisioner != nil {
+		s.provisioner.Metrics().WritePrometheus(w)
+	}
 }
 
 func (s *Server) version(w http.ResponseWriter, _ *http.Request) {

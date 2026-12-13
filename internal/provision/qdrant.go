@@ -24,6 +24,7 @@ type Qdrant struct {
 	MaxAttempts   int
 	BaseDelay     time.Duration
 	MaxDelay      time.Duration
+	metrics       *Metrics
 }
 
 type VectorPoint struct {
@@ -52,8 +53,12 @@ func NewQdrant(baseURL string) (*Qdrant, error) {
 		MaxAttempts: 3,
 		BaseDelay:   100 * time.Millisecond,
 		MaxDelay:    2 * time.Second,
+		metrics:     newMetrics(),
 	}, nil
 }
+
+// Metrics returns live health and query observations for this adapter.
+func (q *Qdrant) Metrics() *Metrics { return q.metrics }
 
 func (q *Qdrant) Ensure(ctx context.Context, instance *api.DatabaseInstance) error {
 	if instance == nil {
@@ -93,29 +98,39 @@ func (q *Qdrant) Delete(ctx context.Context, instance *api.DatabaseInstance) err
 }
 
 func (q *Qdrant) Query(ctx context.Context, instance *api.DatabaseInstance, vector []float64, limit int) ([]VectorHit, error) {
+	started := time.Now()
+	queryFailed := func() { q.metrics.observeQuery(time.Since(started), true) }
+	querySucceeded := func() { q.metrics.observeQuery(time.Since(started), false) }
 	if err := validateInstance(instance); err != nil {
+		queryFailed()
 		return nil, err
 	}
 	if len(vector) == 0 {
+		queryFailed()
 		return nil, errors.New("query vector is required")
 	}
 	if limit <= 0 {
+		queryFailed()
 		return nil, errors.New("query limit must be positive")
 	}
 	payload := map[string]any{"vector": vector, "limit": limit, "with_payload": true}
 	status, body, err := q.request(ctx, http.MethodPost, collectionPath(instance)+"/points/search", payload)
 	if err != nil {
+		queryFailed()
 		return nil, err
 	}
 	if status != http.StatusOK {
+		queryFailed()
 		return nil, fmt.Errorf("qdrant query returned %d: %s", status, trimBody(body))
 	}
 	var response struct {
 		Result []VectorHit `json:"result"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
+		queryFailed()
 		return nil, fmt.Errorf("decode qdrant query response: %w", err)
 	}
+	querySucceeded()
 	return response.Result, nil
 }
 
@@ -154,13 +169,17 @@ func (q *Qdrant) DeletePoints(ctx context.Context, instance *api.DatabaseInstanc
 }
 
 func (q *Qdrant) Health(ctx context.Context) error {
+	started := time.Now()
 	status, body, err := q.request(ctx, http.MethodGet, "/readyz", nil)
 	if err != nil {
+		q.metrics.observeHealth(time.Since(started), true)
 		return fmt.Errorf("qdrant health check: %w", err)
 	}
 	if status != http.StatusOK {
+		q.metrics.observeHealth(time.Since(started), true)
 		return fmt.Errorf("qdrant is not ready: %s", trimBody(body))
 	}
+	q.metrics.observeHealth(time.Since(started), false)
 	return nil
 }
 
