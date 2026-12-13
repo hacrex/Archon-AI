@@ -12,8 +12,10 @@ export function databasesView(state) {
       r.text.toLowerCase().includes(query) ||
       JSON.stringify(r.metadata || {}).toLowerCase().includes(query),
   );
+  const searchRes = state.dbSearchResults?.database === selectedDbName ? state.dbSearchResults : null;
+  const healthRes = state.dbHealthResult?.database === selectedDbName ? state.dbHealthResult.health : null;
 
-  return `${pageHead('BUILD / DATABASES', 'Databases & Vector Stores', `Provision and inspect vector databases (Qdrant, pgvector, Chroma, Weaviate, Milvus) in ${project || 'your project'}.`, 'new-database')}
+  return `${pageHead('BUILD / DATABASES', 'Databases & Vector Stores', `Provision vector databases (Qdrant, pgvector, Chroma, Weaviate, Milvus), poll live health, and run cosine similarity search in ${project || 'your project'}.`, 'new-database')}
   <div class="split-workbench">
     <section class="panel">
       <div class="panel-heading">
@@ -26,16 +28,18 @@ export function databasesView(state) {
               .map((db) => {
                 const name = db.metadata?.name || '';
                 const active = name === selectedDbName;
+                const adapter = db.status?.adapter || 'sqlite-vector';
                 return `<div class="service-list-item ${active ? 'active' : ''}">
                   <button class="service-select" type="button" data-action="select-database" data-name="${esc(name)}">
                     <span class="resource-icon">◈</span>
                     <span>
                       <strong>${esc(name)}</strong>
-                      <small>${esc(db.spec?.engine || 'qdrant')} · ${esc(db.spec?.plan || 'standard-1')} · ${esc(db.spec?.storage?.size || '20Gi')} · ${esc(db.spec?.network?.exposure || 'private')}</small>
+                      <small>${esc(db.spec?.engine || 'qdrant')} · ${esc(adapter)} · ${esc(db.spec?.storage?.size || '20Gi')} · ${esc(db.spec?.network?.exposure || 'private')}</small>
                     </span>
                     ${status(db.status?.phase || 'Ready')}
                   </button>
                   <div class="service-item-actions">
+                    <button class="button small" data-action="check-db-health" data-name="${esc(name)}">Health</button>
                     <button class="button small" data-action="view-yaml" data-kind="DatabaseInstance" data-name="${esc(name)}">YAML</button>
                     <button class="button small danger" data-action="delete-database" data-name="${esc(name)}">Delete</button>
                   </div>
@@ -50,14 +54,45 @@ export function databasesView(state) {
       <div class="panel-heading">
         <div>
           <h2>${selectedDb ? `Collection explorer · ${esc(selectedDb.metadata.name)}` : 'Collection explorer'}</h2>
-          <p>${selectedDb ? `${esc(selectedDb.spec?.engine)} ${esc(selectedDb.spec?.version || '')} · ${filteredRecords.length} vector records (local preview index)` : 'Select or create a database to browse and insert records.'}</p>
+          <p>${selectedDb ? `${esc(selectedDb.spec?.engine)} (${esc(selectedDb.status?.adapter || 'sqlite-vector')}) · ${filteredRecords.length} records · ${esc(selectedDb.status?.message || '')}` : 'Select or create a database to browse, upsert, and search vector records.'}</p>
         </div>
-        ${selectedDb ? `<button class="button small primary" data-action="new-db-record" data-db="${esc(selectedDb.metadata.name)}">＋ Insert record</button>` : ''}
+        ${
+          selectedDb
+            ? `<div class="row-actions">
+                <button class="button small" data-action="check-db-health" data-name="${esc(selectedDb.metadata.name)}">Poll health</button>
+                <button class="button small primary" data-action="new-db-record" data-db="${esc(selectedDb.metadata.name)}">＋ Insert record</button>
+              </div>`
+            : ''
+        }
       </div>
       ${
+        healthRes
+          ? `<div class="key-reveal" style="margin-bottom:14px"><div><strong>Health check · ${esc(healthRes.phase)} (${esc(healthRes.adapter)})</strong><span>${esc(healthRes.message)}${healthRes.latencyMs != null ? ` · ${esc(healthRes.latencyMs)}ms` : ''}</span></div>${status(healthRes.phase)}</div>`
+          : ''
+      }
+      ${
         selectedDb
-          ? `<div class="filter-row">
-              <input class="filter-input" data-filter="dbRecordQuery" value="${esc(state.filters.dbRecordQuery)}" placeholder="Search vector records by ID, text, or metadata" aria-label="Search vector records" />
+          ? `<form data-form="db-search" class="filter-row" style="margin-bottom:12px">
+              <input type="hidden" name="dbName" value="${esc(selectedDb.metadata.name)}">
+              <input class="filter-input" name="query" value="${esc(searchRes?.query || '')}" placeholder="Semantic vector search (e.g. reset API key)" aria-label="Semantic vector search" required />
+              <button class="button small primary" type="submit">Semantic search</button>
+              ${searchRes ? `<button class="button small" type="button" data-action="clear-db-search">Clear</button>` : ''}
+            </form>
+            ${
+              searchRes
+                ? `<div class="planned-banner" style="margin-bottom:14px"><span>◈</span><div style="width:100%"><strong>Semantic search matches (${esc(searchRes.adapter)} · top ${searchRes.items.length})</strong>${
+                    searchRes.items.length
+                      ? `<div class="table-wrap" style="margin-top:8px"><table class="data-table"><thead><tr><th>Score</th><th>ID</th><th>Document text</th><th>Metadata</th></tr></thead><tbody>${searchRes.items
+                          .map(
+                            (m) => `<tr><td class="num"><span class="tag">${esc(Number(m.score).toFixed(3))}</span></td><td class="mono">${esc(m.id)}</td><td class="wrap-cell">${esc(m.text)}</td><td class="mono muted">${esc(JSON.stringify(m.metadata || {}))}</td></tr>`,
+                          )
+                          .join('')}</tbody></table></div>`
+                      : '<p class="muted" style="margin-top:4px">No matching vector records found.</p>'
+                  }</div></div>`
+                : ''
+            }
+            <div class="filter-row">
+              <input class="filter-input" data-filter="dbRecordQuery" value="${esc(state.filters.dbRecordQuery)}" placeholder="Filter stored records by ID, text, or metadata" aria-label="Filter stored records" />
             </div>
             <div class="table-wrap">
               <table class="data-table">
@@ -99,12 +134,13 @@ export function storageView(state) {
       obj.key.toLowerCase().includes(query) ||
       (obj.contentType || '').toLowerCase().includes(query),
   );
+  const storageBackend = state.clusterStatus?.controlPlane?.storageBackend || 'filesystem';
 
-  return `${pageHead('BUILD / STORAGE', 'Object Storage & Buckets', `Create storage buckets, upload files, and issue HMAC-SHA256 signed URLs in ${project || 'your project'}.`, 'new-bucket')}
+  return `${pageHead('BUILD / STORAGE', 'Object Storage & Buckets', `Create storage buckets, store files on durable disk volumes (${storageBackend}), and upload/download via HMAC-SHA256 signed URLs in ${project || 'your project'}.`, 'new-bucket')}
   <div class="split-workbench">
     <section class="panel">
       <div class="panel-heading">
-        <div><h2>Storage buckets</h2><p>${state.buckets.length} buckets · SQLite durable store</p></div>
+        <div><h2>Storage buckets</h2><p>${state.buckets.length} buckets · ${esc(storageBackend)} volume</p></div>
         <button class="button small primary" data-action="new-bucket">＋ Create bucket</button>
       </div>
       ${
@@ -143,6 +179,7 @@ export function storageView(state) {
         ${
           selectedBucket
             ? `<div class="row-actions">
+                <button class="button small" data-action="signed-put-modal" data-bucket="${esc(selectedBucket.metadata.name)}">Signed PUT</button>
                 <button class="button small" data-action="new-text-object" data-bucket="${esc(selectedBucket.metadata.name)}">＋ New file</button>
                 <button class="button small primary" data-action="upload-object" data-bucket="${esc(selectedBucket.metadata.name)}">↑ Upload file</button>
               </div>`
@@ -190,15 +227,22 @@ export function storageView(state) {
 
 export function functionsView(state) {
   const project = state.selectedProject || state.projects[0]?.metadata?.name || '';
-  return `${pageHead('BUILD / FUNCTIONS', 'Agent Functions', `Deploy and invoke serverless AI agent functions with database, bucket, and model bindings in ${project || 'your project'}.`, 'new-function')}
+  const inv = state.lastInvokeResult;
+  return `${pageHead('BUILD / FUNCTIONS', 'Agent Functions', `Execute real Python 3 & Node.js agent functions in isolated child processes with scrubbed environments and allowlisted Vault secrets in ${project || 'your project'}.`, 'new-function')}
   ${
-    state.lastInvokeResult
+    inv
       ? `<section class="panel" style="margin-bottom:18px">
           <div class="panel-heading">
-            <div><h2>Last invocation · ${esc(state.lastInvokeResult.function)}</h2><p>Request <code class="mono">${esc(state.lastInvokeResult.requestId)}</code> · ${esc(state.lastInvokeResult.durationMs)}ms</p></div>
-            <button class="button small" data-action="dismiss-invoke-result">Dismiss</button>
+            <div>
+              <h2>Last invocation · ${esc(inv.function)}</h2>
+              <p>Request <code class="mono">${esc(inv.requestId)}</code> · ${esc(inv.durationMs)}ms · <span class="tag">${esc(inv.isolationMode || 'isolated-worker-process')}</span> · strict sandbox: ${inv.sandboxVerified ? 'verified' : 'process-only'}</p>
+            </div>
+            <div class="row-actions">
+              ${status(inv.status === 'succeeded' ? 'Ready' : 'Degraded')}
+              <button class="button small" data-action="dismiss-invoke-result">Dismiss</button>
+            </div>
           </div>
-          <pre class="yaml-pre">${esc(JSON.stringify(state.lastInvokeResult, null, 2))}</pre>
+          <pre class="yaml-pre">${esc(JSON.stringify(inv, null, 2))}</pre>
         </section>`
       : ''
   }
@@ -219,11 +263,13 @@ export function functionsView(state) {
                     const vec = fn.spec?.bindings?.vector?.map((b) => `db:${b.instance}`).join(', ');
                     const st = fn.spec?.bindings?.storage?.map((b) => `bucket:${b.bucket}`).join(', ');
                     const mod = fn.spec?.bindings?.models?.map((b) => `model:${b.alias}`).join(', ');
-                    const bindings = [vec, st, mod].filter(Boolean).join(' · ') || 'None';
+                    const sec = fn.spec?.bindings?.secrets?.length ? `secrets:${fn.spec.bindings.secrets.join(',')}` : '';
+                    const bindings = [vec, st, mod, sec].filter(Boolean).join(' · ') || 'None';
+                    const iso = fn.status?.lastIsolationMode || fn.spec?.isolation || 'sandbox';
                     return `<tr>
-                      <td><strong>${esc(name)}</strong><small class="table-sub mono">${esc(fn.spec?.entrypoint || 'app:handle')}</small></td>
+                      <td><strong>${esc(name)}</strong><small class="table-sub mono">${esc(fn.spec?.entrypoint || 'app:handle')} · ${esc(fn.spec?.resources?.timeout || '10s')}</small></td>
                       <td class="mono">${esc(fn.spec?.runtime || 'python3.12')}</td>
-                      <td><span class="tag">${esc(fn.spec?.isolation || 'sandbox')}</span></td>
+                      <td><span class="tag">${esc(iso)}</span></td>
                       <td class="muted">${esc(bindings)}</td>
                       <td class="num">${esc(fn.status?.invocations ?? 0)}</td>
                       <td>${status(fn.status?.phase || 'Ready')}</td>
@@ -240,44 +286,55 @@ export function functionsView(state) {
               </tbody>
             </table>
           </div>`
-        : `<div class="empty-state"><div class="empty-mark">✦</div><h3>No agent functions yet</h3><p>Deploy an AgentFunction bound to your vector database, storage bucket, and model gateway alias.</p><button class="button primary" data-action="new-function">＋ Deploy function</button></div>`
+        : `<div class="empty-state"><div class="empty-mark">✦</div><h3>No agent functions yet</h3><p>Deploy an AgentFunction with Python or Node.js handler code, vector bindings, and Vault secret access.</p><button class="button primary" data-action="new-function">＋ Deploy function</button></div>`
     }
   </section>`;
 }
 
 export function modelsView(state) {
   const project = state.selectedProject || state.projects[0]?.metadata?.name || '';
-  return `${pageHead('BUILD / MODELS', 'Model Gateway', `Connect local Ollama/vLLM or remote LLM endpoints under stable aliases with token accounting in ${project || 'your project'}.`, 'new-model')}
+  const modRes = state.lastModelResult;
+  return `${pageHead('BUILD / MODELS', 'Model Gateway', `Proxy Ollama, vLLM, OpenAI-compatible, and Anthropic-compatible endpoints with Vault keys and OpenAI-compatible POST /v1/chat/completions in ${project || 'your project'}.`, 'new-model')}
   ${
-    state.lastModelResult
+    modRes
       ? `<section class="panel" style="margin-bottom:18px">
           <div class="panel-heading">
-            <div><h2>Gateway completion preview · ${esc(state.lastModelResult.alias)}</h2><p>${esc(state.lastModelResult.provider)} / ${esc(state.lastModelResult.modelName)} · ${esc(state.lastModelResult.usage?.totalTokens || 0)} est. tokens</p></div>
-            <button class="button small" data-action="dismiss-model-result">Dismiss</button>
+            <div>
+              <h2>Gateway completion · ${esc(modRes.alias)}</h2>
+              <p>${esc(modRes.provider)} / ${esc(modRes.modelName)} · ${modRes.live ? 'LIVE PROVIDER' : 'FALLBACK PREVIEW'} · ${esc(modRes.latencyMs ?? 0)}ms · ${esc(modRes.usage?.totalTokens || 0)} tokens</p>
+            </div>
+            <div class="row-actions">
+              ${status(modRes.phase || (modRes.live ? 'Ready' : 'Degraded'))}
+              <button class="button small" data-action="dismiss-model-result">Dismiss</button>
+            </div>
           </div>
-          <pre class="yaml-pre">${esc(JSON.stringify(state.lastModelResult, null, 2))}</pre>
+          <pre class="yaml-pre">${esc(JSON.stringify(modRes, null, 2))}</pre>
         </section>`
       : ''
   }
   <section class="panel">
     <div class="panel-heading">
-      <div><h2>Registered model endpoints</h2><p>Local deterministic token estimation active (preview ledger)</p></div>
+      <div><h2>Registered model endpoints</h2><p>OpenAI-compatible endpoint: <code class="mono">POST /v1/chat/completions</code> (Vault credentials injected server-side)</p></div>
       <button class="button small primary" data-action="new-model">＋ Connect model</button>
     </div>
     ${
       state.models.length
         ? `<div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>Alias</th><th>Provider</th><th>Model</th><th>Endpoint</th><th>Requests</th><th>Tokens (in/out)</th><th>Status</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Alias</th><th>Provider</th><th>Model</th><th>Endpoint</th><th>Vault key</th><th>Mode / Latency</th><th>Requests</th><th>Tokens (in/out)</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
                 ${state.models
                   .map((m) => {
                     const alias = m.metadata?.alias || '';
+                    const mode = m.status?.lastAccountingMode || 'pending-check';
+                    const latency = m.status?.lastLatencyMs != null ? `${m.status.lastLatencyMs}ms` : '—';
                     return `<tr>
                       <td><strong>${esc(alias)}</strong></td>
                       <td><span class="tag">${esc(m.spec?.provider || 'ollama')}</span></td>
                       <td class="mono">${esc(m.spec?.modelName || '')}</td>
                       <td class="mono muted">${esc(m.spec?.endpointUrl || '')}</td>
+                      <td class="mono muted">${esc(m.spec?.apiKeySecret || '—')}</td>
+                      <td class="muted">${esc(mode)} · ${esc(latency)}</td>
                       <td class="num">${esc(m.status?.requests ?? 0)}</td>
                       <td class="num">${esc(m.status?.promptTokens ?? 0)} / ${esc(m.status?.completionTokens ?? 0)}</td>
                       <td>${status(m.status?.phase || 'Ready')}</td>
@@ -293,7 +350,7 @@ export function modelsView(state) {
               </tbody>
             </table>
           </div>`
-        : `<div class="empty-state"><div class="empty-mark">◎</div><h3>No model endpoints connected</h3><p>Register an Ollama, vLLM, or OpenAI-compatible model endpoint to bind into your AgentFunctions.</p><button class="button primary" data-action="new-model">＋ Connect model</button></div>`
+        : `<div class="empty-state"><div class="empty-mark">◎</div><h3>No model endpoints connected</h3><p>Register an Ollama, vLLM, OpenAI-compatible, or Anthropic-compatible model endpoint to bind into your AgentFunctions.</p><button class="button primary" data-action="new-model">＋ Connect model</button></div>`
     }
   </section>`;
 }

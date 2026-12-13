@@ -32,10 +32,10 @@ Goal: Eliminate data loss on server restart and manage project credentials safel
 
 Goal: Make authentication, authorization, and multi-project access safe for real users.
 
-- [ ] **2.1 User Registration & Account Flows**: Add `POST /v1/auth/register`, password change/reset flows, and an onboarding wizard for creating the user's first organization and project (plus optional OAuth/OIDC).
-- [ ] **2.2 Project-Scoped Authorization (RBAC)**: Enforce project/organization membership checks on every `/v1/projects/:name/*` handler so users cannot read or mutate projects outside their scope (verify with IDOR tests).
-- [ ] **2.3 Rate Limiting & Abuse Protection**: Add per-IP and per-account rate limiting on `/v1/auth/login`, `/v1/auth/register`, and mutating `/v1/*` endpoints.
-- [ ] **2.4 Privileged Action Guards**: Require confirmation + audit reason on destructive actions (project/database/bucket deletion) and add active session listing/revocation in account settings.
+- [x] **2.1 User Registration & Account Flows**: Add `POST /v1/auth/register`, password change/reset flows, and an onboarding wizard for creating the user's first organization and project (plus optional OAuth/OIDC).
+- [x] **2.2 Project-Scoped Authorization (RBAC)**: Enforce project/organization membership checks on every `/v1/projects/:name/*` handler so users cannot read or mutate projects outside their scope (verify with IDOR tests).
+- [x] **2.3 Rate Limiting & Abuse Protection**: Add per-IP and per-account rate limiting on `/v1/auth/login`, `/v1/auth/register`, and mutating `/v1/*` endpoints.
+- [x] **2.4 Privileged Action Guards**: Require confirmation + audit reason on destructive actions (project/database/bucket deletion) and add active session listing/revocation in account settings.
 
 ---
 
@@ -43,10 +43,10 @@ Goal: Make authentication, authorization, and multi-project access safe for real
 
 Goal: Connect control-plane resources to real engines, storage, model servers, and isolated runtimes.
 
-- [ ] **3.1 Live Vector Database Adapter**: Connect `DatabaseInstance` provisioning and `#/databases` record upsert/search/delete to real Qdrant (`ARCHON_QDRANT_URL`) and `pgvector` instances with health polling and `Ready`/`Degraded`/`Failed` status transitions.
-- [ ] **3.2 Durable Object Storage + Signed PUT**: Back `StorageBucket` and object bytes with S3/MinIO/SeaweedFS (or configurable filesystem volume for single-node self-hosting) and implement verified `PUT /objects/:project/:bucket` uploads for signed upload URLs.
-- [ ] **3.3 Live Model Gateway Proxy**: Route `/v1/projects/:name/models/:alias/test` and an OpenAI-compatible `/v1/chat/completions` gateway endpoint to real Ollama, vLLM, and OpenAI/Anthropic endpoints using Vault secrets, recording actual provider token counts and latency.
-- [ ] **3.4 Real Agent Function Runner**: Execute `AgentFunction`s in isolated worker processes/containers (with explicit timeout, CPU/memory limits, allowlisted env/secrets, captured logs, and gVisor/microVM support before claiming sandboxed isolation).
+- [x] **3.1 Live Vector Database Adapter**: Connect `DatabaseInstance` provisioning and `#/databases` record upsert/search/delete to real Qdrant (`ARCHON_QDRANT_URL`) and `pgvector` instances with health polling and `Ready`/`Degraded`/`Failed` status transitions.
+- [x] **3.2 Durable Object Storage + Signed PUT**: Back `StorageBucket` and object bytes with S3/MinIO/SeaweedFS (or configurable filesystem volume for single-node self-hosting) and implement verified `PUT /objects/:project/:bucket` uploads for signed upload URLs.
+- [x] **3.3 Live Model Gateway Proxy**: Route `/v1/projects/:name/models/:alias/test` and an OpenAI-compatible `/v1/chat/completions` gateway endpoint to real Ollama, vLLM, and OpenAI/Anthropic endpoints using Vault secrets, recording actual provider token counts and latency.
+- [x] **3.4 Real Agent Function Runner**: Execute `AgentFunction`s in isolated worker processes/containers (with explicit timeout, CPU/memory limits, allowlisted env/secrets, captured logs, and gVisor/microVM support before claiming sandboxed isolation).
 
 ---
 
@@ -54,10 +54,10 @@ Goal: Connect control-plane resources to real engines, storage, model servers, a
 
 Goal: Complete the AI backend pillars in the product roadmap.
 
-- [ ] **4.1 Knowledge / RAG Pipelines**: Add document ingestion, chunking, embedding job tracking, and semantic retrieval endpoints + UI (`#/knowledge`) linking Storage Buckets -> Models -> Vector Databases.
-- [ ] **4.2 Tools & MCP Server Hosting**: Add `Tool` and `MCPServer` CRUD, connection health checks, allowlisted egress policies, and binding controls for `AgentFunction`s (`#/tools`).
-- [ ] **4.3 Guardrails & Human Approvals**: Add configurable input/output guardrail rules and an approval queue UI/API for sensitive tool calls.
-- [ ] **4.4 Tracing & Evaluations**: Add trace/span ingestion per agent & model request plus prompt/dataset evaluation runs (`#/traces`).
+- [x] **4.1 Knowledge / RAG Pipelines**: Add document ingestion, chunking, embedding job tracking, and semantic retrieval endpoints + UI (`#/knowledge`) linking Storage Buckets -> Models -> Vector Databases.
+- [x] **4.2 Tools & MCP Server Hosting**: Add `Tool` and `MCPServer` CRUD, connection health checks, allowlisted egress policies, and binding controls for `AgentFunction`s (`#/tools`).
+- [x] **4.3 Guardrails & Human Approvals**: Add configurable input/output guardrail rules and an approval queue UI/API for sensitive tool calls.
+- [x] **4.4 Tracing & Evaluations**: Add trace/span ingestion per agent & model request plus prompt/dataset evaluation runs (`#/traces`).
 
 ---
 

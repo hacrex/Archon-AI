@@ -4,7 +4,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createStore } from './lib/db.js';
-import { encryptSecret, getVaultMode } from './lib/vault.js';
+import { decryptSecret, encryptSecret, getVaultMode } from './lib/vault.js';
+import { createRateLimiter, clientIp } from './lib/rate-limit.js';
+import { createObjectStore, validateObjectKey } from './lib/object-store.js';
+import {
+  checkDatabaseHealth,
+  embedText,
+  provisionDatabaseAdapter,
+  searchVectorDatabase,
+  syncRecordToRemoteVector,
+} from './lib/vector-adapter.js';
+import { estimateTokens, invokeModelGateway } from './lib/model-gateway.js';
+import { defaultFunctionCode, detectRuntimeCapabilities, runAgentFunction } from './lib/function-runner.js';
+import { retrieveKnowledge, runIngestionPipeline } from './lib/rag-pipeline.js';
+import { checkToolOrMcpHealth, invokeToolOrMcp, validateToolEgress } from './lib/tools-mcp.js';
+import { createPendingApproval, evaluateGuardrails, verifyAndConsumeApproval } from './lib/guardrails.js';
+import { recordTrace, runEvaluationSuite } from './lib/evaltrace.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,6 +40,7 @@ const VALID_ISOLATION = new Set(['trusted', 'sandbox', 'gvisor', 'microvm']);
 const VALID_MODEL_PROVIDERS = new Set(['ollama', 'vllm', 'openai-compatible', 'anthropic-compatible']);
 
 const DEMO_MODE = process.env.ARCHON_DEMO_MODE !== 'false' && process.env.NODE_ENV !== 'production';
+const ALLOW_SELF_REGISTRATION = process.env.ARCHON_ALLOW_REGISTRATION !== 'false';
 const ENV_ADMIN_PASSWORD = String(process.env.ARCHON_ADMIN_PASSWORD || '').trim();
 const ENV_SIGNING_SECRET = String(process.env.ARCHON_STORAGE_SIGNING_SECRET || '').trim();
 const STORAGE_SIGNING_SECRET = ENV_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
@@ -59,10 +75,26 @@ function hashToken(token) {
 }
 
 const store = createStore();
+const objectStore = createObjectStore();
 
-function recordAudit(req, { eventType, resourceType = '', resourceId = '', outcome = 'success', actorEmail, actorUserId, summary = '' }) {
+function getProjectSecretsMap(projectName) {
+  const map = {};
+  for (const meta of store.listSecrets(projectName)) {
+    const enc = store.getSecretEncrypted(projectName, meta.name);
+    if (!enc) continue;
+    try {
+      map[meta.name] = decryptSecret(enc);
+    } catch {
+      // Skip secret encrypted with an older ephemeral key
+    }
+  }
+  return map;
+}
+
+function recordAudit(req, { eventType, resourceType = '', resourceId = '', outcome = 'success', actorEmail, actorUserId, organizationId, summary = '' }) {
   store.insertAuditEvent({
     id: crypto.randomUUID(),
+    organizationId: organizationId || req?.principal?.Organization || LOCAL_ORG_ID,
     timestamp: new Date().toISOString(),
     eventType,
     resourceType,
@@ -75,9 +107,10 @@ function recordAudit(req, { eventType, resourceType = '', resourceId = '', outco
   });
 }
 
-function recordOperation(req, { action, resourceKind, resourceName, project = '', status = 'Ready', message = '' }) {
+function recordOperation(req, { action, resourceKind, resourceName, project = '', status = 'Ready', message = '', organizationId }) {
   store.insertOperation({
     id: crypto.randomUUID(),
+    organizationId: organizationId || req?.principal?.Organization || LOCAL_ORG_ID,
     action,
     resourceKind,
     resourceName,
@@ -90,31 +123,18 @@ function recordOperation(req, { action, resourceKind, resourceName, project = ''
   });
 }
 
-function makePreviewVector(text) {
-  const hash = crypto.createHash('sha256').update(String(text || '')).digest();
-  return Array.from({ length: 6 }, (_, i) => Number(((hash[i] / 255) * 2 - 1).toFixed(4)));
-}
-
-function validateObjectKey(key) {
-  const raw = String(key || '');
-  if (!raw) return 'object key is required';
-  if (raw.startsWith('/')) return 'object key must not start with /';
-  if (raw.includes('\\') || raw.includes('\0')) return 'object key contains invalid characters';
-  const segments = raw.split('/');
-  if (segments.some((s) => !s || s === '.' || s === '..')) {
-    return 'object key cannot contain empty, . or .. segments';
+function isBlockedMetadataUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    const h = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return h === '169.254.169.254' || h.startsWith('169.254.') || h === 'metadata.google.internal' || h === 'metadata.goog';
+  } catch {
+    return true;
   }
-  return '';
 }
 
-function estimateTokens(text) {
-  const cleaned = String(text || '').trim();
-  if (!cleaned) return 0;
-  return Math.max(1, Math.ceil(cleaned.length / 4));
-}
-
-function seedStarterProjectIfEmpty(actorEmail) {
-  if (store.listProjects().length > 0) return;
+function seedStarterProjectIfEmpty(actorEmail, actorUserId) {
+  if (store.listProjectsByOrg(LOCAL_ORG_ID).length > 0 || store.getProject('support-bot')) return;
   const now = new Date().toISOString();
 
   const defaultProject = {
@@ -123,6 +143,7 @@ function seedStarterProjectIfEmpty(actorEmail) {
     metadata: {
       uid: '20000000-0000-0000-0000-000000000001',
       name: 'support-bot',
+      organizationId: LOCAL_ORG_ID,
       generation: 1,
       labels: { tier: 'preview' },
       annotations: {},
@@ -142,6 +163,9 @@ function seedStarterProjectIfEmpty(actorEmail) {
     },
   };
   store.saveProject(defaultProject);
+  if (actorUserId) {
+    store.upsertProjectMembership('support-bot', actorUserId, 'owner');
+  }
 
   store.saveDatabase({
     apiVersion: API_VERSION,
@@ -175,7 +199,7 @@ function seedStarterProjectIfEmpty(actorEmail) {
     id: 'vec_01_onboarding',
     text: 'Customers can reset API tokens from Admin Panel > API keys or via the Archon CLI.',
     metadata: { source: 'onboarding-faq.md', section: 'auth' },
-    vectorPreview: makePreviewVector('Customers can reset API tokens from Admin Panel'),
+    vectorPreview: embedText('Customers can reset API tokens from Admin Panel > API keys or via the Archon CLI.'),
     dimensions: 1536,
     createdAt: now,
   });
@@ -183,7 +207,7 @@ function seedStarterProjectIfEmpty(actorEmail) {
     id: 'vec_02_refunds',
     text: 'Self-hosted Community editions are Apache 2.0 licensed with zero license fees.',
     metadata: { source: 'licensing.md', section: 'pricing' },
-    vectorPreview: makePreviewVector('Self-hosted Community editions are Apache 2.0 licensed'),
+    vectorPreview: embedText('Self-hosted Community editions are Apache 2.0 licensed with zero license fees.'),
     dimensions: 1536,
     createdAt: now,
   });
@@ -205,27 +229,31 @@ function seedStarterProjectIfEmpty(actorEmail) {
     },
     status: {
       phase: 'Ready',
-      message: 'SQLite-backed preview bucket active',
+      message: 'Filesystem object volume active',
       lastReconciledAt: now,
     },
   });
 
   const sampleMd = '# Support Onboarding FAQ\n\nUse `archon dev` for local execution or sign in to the control plane.';
   const sampleJson = JSON.stringify({ model: 'chat-llm', temperature: 0.2, maxTokens: 1024 }, null, 2);
+  const sampleMdBuf = Buffer.from(sampleMd, 'utf8');
+  const sampleJsonBuf = Buffer.from(sampleJson, 'utf8');
+  const mdPut = objectStore.putObject('support-bot', 'support-docs', 'guides/onboarding-faq.md', sampleMdBuf);
+  const jsonPut = objectStore.putObject('support-bot', 'support-docs', 'prompts/system-config.json', sampleJsonBuf);
   store.upsertBucketObject('support-bot', 'support-docs', {
     key: 'guides/onboarding-faq.md',
     contentType: 'text/markdown',
-    size: Buffer.byteLength(sampleMd),
-    contentBase64: Buffer.from(sampleMd, 'utf8').toString('base64'),
-    etag: crypto.createHash('md5').update(sampleMd).digest('hex'),
+    size: mdPut.size,
+    contentBase64: '',
+    etag: mdPut.etag,
     updatedAt: now,
   });
   store.upsertBucketObject('support-bot', 'support-docs', {
     key: 'prompts/system-config.json',
     contentType: 'application/json',
-    size: Buffer.byteLength(sampleJson),
-    contentBase64: Buffer.from(sampleJson, 'utf8').toString('base64'),
-    etag: crypto.createHash('md5').update(sampleJson).digest('hex'),
+    size: jsonPut.size,
+    contentBase64: '',
+    etag: jsonPut.etag,
     updatedAt: now,
   });
 
@@ -242,11 +270,12 @@ function seedStarterProjectIfEmpty(actorEmail) {
       runtime: 'python3.12',
       entrypoint: 'app:handle',
       isolation: 'sandbox',
+      code: defaultFunctionCode('python3.12', 'support-agent'),
       triggers: [
         { http: { path: '/chat', auth: 'project-key' } },
         { event: { subject: 'storage.support-docs.created' } },
       ],
-      resources: { cpu: '250m', memory: '512Mi', timeout: '300s', concurrency: 10, gpu: 0 },
+      resources: { cpu: '250m', memory: '512Mi', timeout: '10s', concurrency: 10, gpu: 0 },
       bindings: {
         vector: [{ instance: 'docs-index', access: 'read-write' }],
         storage: [{ bucket: 'support-docs', access: 'read' }],
@@ -257,7 +286,7 @@ function seedStarterProjectIfEmpty(actorEmail) {
       phase: 'Ready',
       invocations: 0,
       lastInvokedAt: null,
-      message: 'Local preview runner ready',
+      message: 'Isolated worker process runner ready',
       lastReconciledAt: now,
     },
   });
@@ -350,7 +379,7 @@ function initializeDatabase() {
         createdAt: now,
       };
       store.insertUser(adminUser);
-      seedStarterProjectIfEmpty(adminUser.email);
+      seedStarterProjectIfEmpty(adminUser.email, adminUser.userId);
     } else if (DEMO_MODE) {
       const demoUser = {
         userId: '10000000-0000-0000-0000-000000000002',
@@ -364,7 +393,7 @@ function initializeDatabase() {
         createdAt: now,
       };
       store.insertUser(demoUser);
-      seedStarterProjectIfEmpty(demoUser.email);
+      seedStarterProjectIfEmpty(demoUser.email, demoUser.userId);
     }
   }
 }
@@ -393,7 +422,7 @@ app.use((req, res, next) => {
       if (parsed.host === host) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Request-ID, If-Match, Idempotency-Key');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Request-ID, If-Match, Idempotency-Key, X-Confirm-Resource, X-Audit-Reason');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
       }
     } catch {
@@ -404,6 +433,32 @@ app.use((req, res, next) => {
     return res.status(204).end();
   }
   next();
+});
+
+const authIpLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: Number(process.env.ARCHON_AUTH_RATE_LIMIT) || 25,
+  keyFn: (req) => `auth-ip:${clientIp(req)}`,
+});
+
+const authAccountLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 10,
+  keyFn: (req) => `auth-acct:${String(req.body?.email || req.body?.username || clientIp(req)).trim().toLowerCase()}`,
+});
+
+const mutationLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: Number(process.env.ARCHON_MUTATION_RATE_LIMIT) || 120,
+  keyFn: (req) => `mut:${req.principal?.UserID || clientIp(req)}`,
+});
+
+app.use('/v1', (req, res, next) => {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+  if (['/auth/login', '/auth/register', '/auth/bootstrap', '/auth/password-reset/confirm'].includes(req.path)) {
+    return next();
+  }
+  return mutationLimiter(req, res, next);
 });
 
 function sendError(res, status, code, message, fields) {
@@ -439,6 +494,9 @@ function authenticate(req, res, next) {
     if (!user || user.status !== 'active') {
       return sendError(res, 401, 'unauthorized', 'the bearer token is invalid or expired');
     }
+    store.touchSession(tokenHash, new Date().toISOString());
+    req.sessionId = session.id;
+    req.sessionTokenHash = tokenHash;
     req.principal = {
       UserID: user.userId,
       Username: user.username,
@@ -455,6 +513,7 @@ function authenticate(req, res, next) {
     const user = store.getUserById(apiKey.userId);
     if (user && user.status === 'active') {
       store.touchApiKey(apiKey.id, new Date().toISOString());
+      req.sessionId = null;
       req.principal = {
         UserID: user.userId,
         Username: user.username,
@@ -478,6 +537,74 @@ function requireRole(minRole) {
     }
     next();
   };
+}
+
+function authorizeProject(minRole = 'viewer') {
+  return (req, res, next) => {
+    const projectName = req.params.name;
+    const project = store.getProject(projectName);
+    if (!project) {
+      return sendError(res, 404, 'not_found', 'project not found');
+    }
+    const projectOrgId = project.metadata?.organizationId || LOCAL_ORG_ID;
+    if (projectOrgId !== req.principal.Organization) {
+      return sendError(res, 403, 'forbidden', 'you do not have access to this project');
+    }
+
+    let effectiveRole = null;
+    if (req.principal.Role === 'owner' || req.principal.Role === 'admin') {
+      effectiveRole = req.principal.Role;
+    } else {
+      const membership = store.getProjectMembership(projectName, req.principal.UserID);
+      if (membership) {
+        effectiveRole = membership.role;
+      }
+    }
+
+    if (!effectiveRole || (ROLE_RANK[effectiveRole] || 0) < (ROLE_RANK[minRole] || 0)) {
+      return sendError(
+        res,
+        403,
+        'forbidden',
+        effectiveRole ? `requires project ${minRole} access or higher` : 'explicit project membership is required',
+      );
+    }
+
+    req.project = project;
+    req.projectRole = effectiveRole;
+    return next();
+  };
+}
+
+function verifyDestructiveAction(req, res, targetName) {
+  const confirmName = String(req.get('X-Confirm-Resource') || req.body?.confirmName || '').trim();
+  const reason = String(req.get('X-Audit-Reason') || req.body?.reason || '').trim();
+  if (confirmName !== targetName) {
+    sendError(res, 422, 'confirmation_required', `confirmation must match "${targetName}"`);
+    return null;
+  }
+  if (reason.length < 3) {
+    sendError(res, 422, 'audit_reason_required', 'an audit reason of at least 3 characters is required');
+    return null;
+  }
+  return { reason };
+}
+
+function createSessionForUser(req, user) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const sessionId = crypto.randomUUID();
+  store.insertSession({
+    tokenHash: hashToken(token),
+    id: sessionId,
+    userId: user.userId,
+    expiresAt,
+    createdAt: now,
+    userAgent: String(req.get('User-Agent') || 'unknown').slice(0, 200),
+    ipAddress: clientIp(req),
+  });
+  return { token, expiresAt, sessionId, createdAt: now };
 }
 
 function parseIfMatch(req) {
@@ -521,16 +648,17 @@ function idempotencyMiddleware(req, res, next) {
   next();
 }
 
-function normalizeProject(input, existingName) {
+function normalizeProject(input, existingName, organizationId = LOCAL_ORG_ID) {
   const spec = input.spec || {};
   const metadata = input.metadata || {};
-  const settings = store.getOrgSettings(DEFAULT_ORG_SETTINGS);
+  const settings = store.getOrgSettings({ ...DEFAULT_ORG_SETTINGS, organizationId });
   return {
     apiVersion: input.apiVersion || API_VERSION,
     kind: input.kind || 'Project',
     metadata: {
       uid: metadata.uid || crypto.randomUUID(),
       name: existingName || metadata.name || '',
+      organizationId: metadata.organizationId || organizationId,
       generation: metadata.generation || 1,
       labels: metadata.labels || {},
       annotations: metadata.annotations || {},
@@ -593,6 +721,7 @@ function normalizeDatabase(input, projectName, dbName) {
       engine: spec.engine || 'qdrant',
       version: spec.version || 'v1.12.5',
       plan: spec.plan || 'standard-1',
+      ...(spec.endpointUrl ? { endpointUrl: String(spec.endpointUrl).trim() } : {}),
       replicas: Number(spec.replicas) || 1,
       shards: Number(spec.shards) || 1,
       storage: {
@@ -607,7 +736,8 @@ function normalizeDatabase(input, projectName, dbName) {
     status: {
       phase: 'Ready',
       observedGeneration: metadata.generation || 1,
-      message: `${spec.engine || 'qdrant'} collection is ready (SQLite preview store)`,
+      adapter: 'sqlite-vector',
+      message: `${spec.engine || 'qdrant'} collection is ready`,
       lastReconciledAt: new Date().toISOString(),
     },
   };
@@ -629,6 +759,9 @@ function validateDatabase(db) {
   }
   if (!VALID_ENGINES.has(db.spec.engine)) {
     fields.push({ field: 'spec.engine', message: 'must be qdrant, chroma, weaviate, milvus, pgvector, or scylladb' });
+  }
+  if (db.spec.endpointUrl && (!/^https?:\/\//.test(db.spec.endpointUrl) || isBlockedMetadataUrl(db.spec.endpointUrl))) {
+    fields.push({ field: 'spec.endpointUrl', message: 'endpointUrl must be a valid non-metadata http:// or https:// URL' });
   }
   if (!String(db.spec.plan || '').trim()) {
     fields.push({ field: 'spec.plan', message: 'is required' });
@@ -652,13 +785,14 @@ app.get('/v1/auth/bootstrap-status', (_req, res) => {
   return res.json({
     needsBootstrap,
     demoMode: DEMO_MODE,
+    registrationEnabled: ALLOW_SELF_REGISTRATION && !needsBootstrap,
     persistence: 'sqlite',
     vaultMode: getVaultMode(),
     signingKeyMode: ENV_SIGNING_SECRET ? 'env-configured' : 'ephemeral-local',
   });
 });
 
-app.post('/v1/auth/bootstrap', (req, res) => {
+app.post('/v1/auth/bootstrap', authIpLimiter, (req, res) => {
   if (ENV_ADMIN_PASSWORD || store.countUsers() > 0) {
     return sendError(res, 409, 'already_bootstrapped', 'owner account has already been configured');
   }
@@ -688,17 +822,9 @@ app.post('/v1/auth/bootstrap', (req, res) => {
     createdAt: now,
   };
   store.insertUser(owner);
-  seedStarterProjectIfEmpty(owner.email);
+  seedStarterProjectIfEmpty(owner.email, owner.userId);
 
-  const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-  store.insertSession({
-    tokenHash: hashToken(token),
-    id: crypto.randomUUID(),
-    userId: owner.userId,
-    expiresAt,
-    createdAt: now,
-  });
+  const session = createSessionForUser(req, owner);
 
   recordAudit(req, {
     eventType: 'auth.bootstrap',
@@ -707,12 +833,13 @@ app.post('/v1/auth/bootstrap', (req, res) => {
     outcome: 'success',
     actorUserId: owner.userId,
     actorEmail: owner.email,
+    organizationId: owner.organizationId,
     summary: `Bootstrapped primary owner account "${owner.username}"`,
   });
 
   return res.status(201).json({
-    token,
-    expiresAt,
+    token: session.token,
+    expiresAt: session.expiresAt,
     userId: owner.userId,
     username: owner.username,
     displayName: owner.displayName,
@@ -722,7 +849,86 @@ app.post('/v1/auth/bootstrap', (req, res) => {
   });
 });
 
-app.post('/v1/auth/login', (req, res) => {
+app.post('/v1/auth/register', authIpLimiter, authAccountLimiter, (req, res) => {
+  if (!ALLOW_SELF_REGISTRATION) {
+    return sendError(res, 403, 'registration_disabled', 'self-service registration is disabled by administrator');
+  }
+  if (store.countUsers() === 0 && !ENV_ADMIN_PASSWORD) {
+    return sendError(res, 409, 'bootstrap_required', 'claim the initial owner account before registering additional users');
+  }
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const displayName = String(req.body?.displayName || '').trim();
+  const rawUsername = String(req.body?.username || email.split('@')[0] || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const password = String(req.body?.password || '');
+  const orgNameInput = String(req.body?.organizationName || '').trim();
+
+  const fields = [];
+  if (!email || !email.includes('@')) fields.push({ field: 'email', message: 'valid email is required' });
+  if (!displayName) fields.push({ field: 'displayName', message: 'displayName is required' });
+  if (!NAME_PATTERN.test(rawUsername)) fields.push({ field: 'username', message: 'username must be a lowercase alphanumeric slug' });
+  if (password.length < 8) fields.push({ field: 'password', message: 'password must be at least 8 characters' });
+  if (fields.length > 0) {
+    return sendError(res, 422, 'validation_failed', 'request validation failed', fields);
+  }
+  if (store.getUserByLogin(email) || store.getUserByLogin(rawUsername)) {
+    return sendError(res, 409, 'already_exists', 'an account with that email or username already exists');
+  }
+
+  const now = new Date().toISOString();
+  const organizationId = crypto.randomUUID();
+  const organizationName = orgNameInput || `${displayName}'s workspace`;
+  const slug = rawUsername;
+  store.saveOrgSettings({
+    ...DEFAULT_ORG_SETTINGS,
+    organizationId,
+    organizationName,
+    slug,
+  });
+
+  const user = {
+    userId: crypto.randomUUID(),
+    username: rawUsername,
+    email,
+    displayName,
+    status: 'active',
+    organizationId,
+    role: 'owner',
+    passwordHash: hashPassword(password),
+    createdAt: now,
+  };
+  store.insertUser(user);
+
+  const session = createSessionForUser(req, user);
+  recordAudit(req, {
+    eventType: 'auth.register',
+    resourceType: 'User',
+    resourceId: user.email,
+    outcome: 'success',
+    actorUserId: user.userId,
+    actorEmail: user.email,
+    organizationId,
+    summary: `Registered user "${user.username}" and created organization "${organizationName}"`,
+  });
+
+  return res.status(201).json({
+    token: session.token,
+    expiresAt: session.expiresAt,
+    userId: user.userId,
+    username: user.username,
+    displayName: user.displayName,
+    email: user.email,
+    organizationId,
+    organizationName,
+    role: user.role,
+    needsOnboarding: true,
+  });
+});
+
+app.post('/v1/auth/login', authIpLimiter, authAccountLimiter, (req, res) => {
   const loginInput = String(req.body?.email || req.body?.username || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   const user = store.getUserByLogin(loginInput);
@@ -744,21 +950,13 @@ app.post('/v1/auth/login', (req, res) => {
       resourceType: 'Session',
       outcome: 'failure',
       actorEmail: loginInput || 'unknown',
+      organizationId: user?.organizationId || LOCAL_ORG_ID,
       summary: `Failed sign-in attempt for ${loginInput || 'unknown'}`,
     });
     return sendError(res, 401, 'invalid_credentials', 'username/email or password is invalid');
   }
 
-  const token = crypto.randomBytes(32).toString('hex');
-  const now = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-  store.insertSession({
-    tokenHash: hashToken(token),
-    id: crypto.randomUUID(),
-    userId: user.userId,
-    expiresAt,
-    createdAt: now,
-  });
+  const session = createSessionForUser(req, user);
 
   recordAudit(req, {
     eventType: 'auth.login',
@@ -767,12 +965,13 @@ app.post('/v1/auth/login', (req, res) => {
     outcome: 'success',
     actorUserId: user.userId,
     actorEmail: user.email,
+    organizationId: user.organizationId,
     summary: `Signed in as ${user.displayName} (${user.role})`,
   });
 
   return res.json({
-    token,
-    expiresAt,
+    token: session.token,
+    expiresAt: session.expiresAt,
     userId: user.userId,
     username: user.username,
     displayName: user.displayName,
@@ -780,6 +979,67 @@ app.post('/v1/auth/login', (req, res) => {
     organizationId: user.organizationId,
     role: user.role,
   });
+});
+
+app.post('/v1/auth/password', authenticate, (req, res) => {
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+  if (newPassword.length < 8) {
+    return sendError(res, 422, 'validation_failed', 'newPassword must be at least 8 characters');
+  }
+  const user = store.getUserById(req.principal.UserID);
+  if (!user || !verifyPassword(user.passwordHash, currentPassword)) {
+    return sendError(res, 401, 'invalid_credentials', 'current password is incorrect');
+  }
+  store.updateUserPassword(user.userId, hashPassword(newPassword));
+  const revokedCount = req.sessionId
+    ? store.revokeOtherSessions(user.userId, req.sessionId, new Date().toISOString())
+    : 0;
+
+  recordAudit(req, {
+    eventType: 'auth.password.change',
+    resourceType: 'User',
+    resourceId: user.email,
+    outcome: 'success',
+    summary: `Changed account password (revoked ${revokedCount} other sessions)`,
+  });
+
+  return res.json({ status: 'password_updated', revokedOtherSessions: revokedCount });
+});
+
+app.post('/v1/auth/password-reset/confirm', authIpLimiter, authAccountLimiter, (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  const newPassword = String(req.body?.newPassword || '');
+  if (!token || newPassword.length < 8) {
+    return sendError(res, 422, 'validation_failed', 'valid reset token and newPassword (min 8 chars) are required');
+  }
+  const tokenHash = hashToken(token);
+  const record = store.getResetToken(tokenHash);
+  if (!record || record.usedAt || new Date(record.expiresAt).getTime() <= Date.now()) {
+    return sendError(res, 400, 'invalid_reset_token', 'password reset token is invalid or expired');
+  }
+  const user = store.getUserById(record.userId);
+  if (!user || user.status !== 'active') {
+    return sendError(res, 400, 'invalid_reset_token', 'password reset token is invalid or expired');
+  }
+
+  const now = new Date().toISOString();
+  store.updateUserPassword(user.userId, hashPassword(newPassword));
+  store.markResetTokenUsed(tokenHash, now);
+  store.revokeOtherSessions(user.userId, '', now);
+
+  recordAudit(req, {
+    eventType: 'auth.password.reset',
+    resourceType: 'User',
+    resourceId: user.email,
+    outcome: 'success',
+    actorUserId: user.userId,
+    actorEmail: user.email,
+    organizationId: user.organizationId,
+    summary: `Completed password reset for ${user.email}`,
+  });
+
+  return res.json({ status: 'password_reset', username: user.username });
 });
 
 app.post('/v1/auth/logout', (req, res) => {
@@ -798,6 +1058,7 @@ app.post('/v1/auth/logout', (req, res) => {
       outcome: 'success',
       actorUserId: user?.userId || '',
       actorEmail: user?.email || 'unknown',
+      organizationId: user?.organizationId || LOCAL_ORG_ID,
       summary: 'Signed out and revoked session token',
     });
   }
@@ -806,6 +1067,48 @@ app.post('/v1/auth/logout', (req, res) => {
 
 app.get('/v1/auth/me', authenticate, (req, res) => {
   return res.json(req.principal);
+});
+
+app.get('/v1/auth/sessions', authenticate, (req, res) => {
+  const nowMs = Date.now();
+  const items = store
+    .listSessionsByUser(req.principal.UserID)
+    .filter((s) => !s.revokedAt && new Date(s.expiresAt).getTime() > nowMs)
+    .map((s) => ({
+      id: s.id,
+      userAgent: s.userAgent || 'Unknown client',
+      ipAddress: s.ipAddress || 'unknown',
+      createdAt: s.createdAt,
+      lastSeenAt: s.lastSeenAt,
+      expiresAt: s.expiresAt,
+      isCurrent: Boolean(req.sessionId && s.id === req.sessionId),
+    }));
+  return res.json({ items });
+});
+
+app.post('/v1/auth/sessions/revoke-others', authenticate, (req, res) => {
+  const revoked = store.revokeOtherSessions(req.principal.UserID, req.sessionId || '', new Date().toISOString());
+  recordAudit(req, {
+    eventType: 'auth.session.revoke_others',
+    resourceType: 'Session',
+    outcome: 'success',
+    summary: `Revoked ${revoked} other active sessions`,
+  });
+  return res.json({ revoked });
+});
+
+app.delete('/v1/auth/sessions/:sessionId', authenticate, (req, res) => {
+  if (!store.revokeSessionById(req.principal.UserID, req.params.sessionId, new Date().toISOString())) {
+    return sendError(res, 404, 'not_found', 'active session not found');
+  }
+  recordAudit(req, {
+    eventType: 'auth.session.revoke',
+    resourceType: 'Session',
+    resourceId: req.params.sessionId,
+    outcome: 'success',
+    summary: `Revoked session ${req.params.sessionId}`,
+  });
+  return res.status(204).end();
 });
 
 app.get('/v1/auth/api-keys', authenticate, (req, res) => {
@@ -854,8 +1157,8 @@ app.delete('/v1/auth/api-keys/:id', authenticate, (req, res) => {
 });
 
 // Organization members
-app.get('/v1/organization/members', authenticate, (_req, res) => {
-  const items = store.listUsers().map((u) => ({
+app.get('/v1/organization/members', authenticate, (req, res) => {
+  const items = store.listUsersByOrg(req.principal.Organization).map((u) => ({
     userId: u.userId,
     username: u.username,
     email: u.email,
@@ -881,6 +1184,9 @@ app.post('/v1/organization/members', authenticate, requireRole('admin'), (req, r
   if (!VALID_ROLES.has(role)) {
     return sendError(res, 422, 'validation_failed', 'invalid role');
   }
+  if (role === 'owner' && req.principal.Role !== 'owner') {
+    return sendError(res, 403, 'forbidden', 'only an organization owner can assign the owner role');
+  }
   if (password.length < 8) {
     return sendError(res, 422, 'validation_failed', 'password must be at least 8 characters');
   }
@@ -897,7 +1203,7 @@ app.post('/v1/organization/members', authenticate, requireRole('admin'), (req, r
     email,
     displayName,
     status: 'active',
-    organizationId: LOCAL_ORG_ID,
+    organizationId: req.principal.Organization,
     role,
     passwordHash: hashPassword(password),
     createdAt: new Date().toISOString(),
@@ -925,7 +1231,7 @@ app.post('/v1/organization/members', authenticate, requireRole('admin'), (req, r
 
 app.patch('/v1/organization/members/:userId', authenticate, requireRole('admin'), (req, res) => {
   const user = store.getUserById(req.params.userId);
-  if (!user) {
+  if (!user || user.organizationId !== req.principal.Organization) {
     return sendError(res, 404, 'not_found', 'member not found');
   }
   let nextRole = user.role;
@@ -935,12 +1241,18 @@ app.patch('/v1/organization/members/:userId', authenticate, requireRole('admin')
     if (!VALID_ROLES.has(role)) {
       return sendError(res, 422, 'validation_failed', 'invalid role');
     }
+    if ((role === 'owner' || user.role === 'owner') && req.principal.Role !== 'owner') {
+      return sendError(res, 403, 'forbidden', 'only an organization owner can modify owner roles');
+    }
     nextRole = role;
   }
   if (req.body?.status !== undefined) {
     const status = String(req.body.status);
     if (!['active', 'suspended'].includes(status)) {
       return sendError(res, 422, 'validation_failed', 'status must be active or suspended');
+    }
+    if (user.userId === req.principal.UserID && status === 'suspended') {
+      return sendError(res, 422, 'validation_failed', 'you cannot suspend your own account');
     }
     nextStatus = status;
   }
@@ -963,9 +1275,46 @@ app.patch('/v1/organization/members/:userId', authenticate, requireRole('admin')
   });
 });
 
-// Projects CRUD
+app.post('/v1/organization/members/:userId/reset-token', authenticate, requireRole('admin'), (req, res) => {
+  const user = store.getUserById(req.params.userId);
+  if (!user || user.organizationId !== req.principal.Organization) {
+    return sendError(res, 404, 'not_found', 'member not found');
+  }
+  if (user.role === 'owner' && req.principal.Role !== 'owner') {
+    return sendError(res, 403, 'forbidden', 'only an organization owner can issue a reset token for an owner');
+  }
+  const plaintext = `archon_rst_${crypto.randomBytes(20).toString('hex')}`;
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  store.insertResetToken({
+    tokenHash: hashToken(plaintext),
+    id: crypto.randomUUID(),
+    userId: user.userId,
+    expiresAt,
+    createdAt: now,
+  });
+  recordAudit(req, {
+    eventType: 'member.reset_token',
+    resourceType: 'OrganizationMember',
+    resourceId: user.email,
+    outcome: 'success',
+    summary: `Issued one-time password reset token for ${user.email}`,
+  });
+  return res.status(201).json({
+    resetToken: plaintext,
+    expiresAt,
+    email: user.email,
+    username: user.username,
+  });
+});
+
+// Projects CRUD & Project Members
 app.get('/v1/projects', authenticate, (req, res) => {
-  let items = store.listProjects();
+  const isOrgAdmin = req.principal.Role === 'owner' || req.principal.Role === 'admin';
+  let items = store.listProjectsByOrg(req.principal.Organization).filter((p) => {
+    if (isOrgAdmin) return true;
+    return Boolean(store.getProjectMembership(p.metadata.name, req.principal.UserID));
+  });
   const phase = String(req.query.phase || '').toLowerCase();
   const name = String(req.query.name || '');
   if (phase) {
@@ -1003,7 +1352,7 @@ app.get('/v1/projects', authenticate, (req, res) => {
 });
 
 app.post('/v1/projects', authenticate, requireRole('developer'), idempotencyMiddleware, (req, res) => {
-  const project = normalizeProject(req.body || {});
+  const project = normalizeProject(req.body || {}, '', req.principal.Organization);
   const fields = validateProject(project);
   if (fields.length > 0) {
     return sendError(res, 422, 'validation_failed', 'request validation failed', fields);
@@ -1012,6 +1361,7 @@ app.post('/v1/projects', authenticate, requireRole('developer'), idempotencyMidd
     return sendError(res, 409, 'resource_version_conflict', `project ${project.metadata.name} already exists`);
   }
   store.saveProject(project);
+  store.upsertProjectMembership(project.metadata.name, req.principal.UserID, req.principal.Role);
 
   recordOperation(req, {
     action: `create Project/${project.metadata.name}`,
@@ -1033,20 +1383,13 @@ app.post('/v1/projects', authenticate, requireRole('developer'), idempotencyMidd
   return res.status(201).json(project);
 });
 
-app.get('/v1/projects/:name', authenticate, (req, res) => {
-  const project = store.getProject(req.params.name);
-  if (!project) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
-  res.setHeader('ETag', `"${project.metadata.generation}"`);
-  return res.json(project);
+app.get('/v1/projects/:name', authenticate, authorizeProject('viewer'), (req, res) => {
+  res.setHeader('ETag', `"${req.project.metadata.generation}"`);
+  return res.json(req.project);
 });
 
-app.patch('/v1/projects/:name', authenticate, requireRole('developer'), idempotencyMiddleware, (req, res) => {
-  const existing = store.getProject(req.params.name);
-  if (!existing) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
+app.patch('/v1/projects/:name', authenticate, authorizeProject('developer'), idempotencyMiddleware, (req, res) => {
+  const existing = req.project;
   const { generation, error } = parseIfMatch(req);
   if (error) {
     return sendError(res, 428, 'precondition_required', error);
@@ -1059,8 +1402,9 @@ app.patch('/v1/projects/:name', authenticate, requireRole('developer'), idempote
     ...req.body,
     spec: { ...existing.spec, ...(req.body?.spec || {}) },
   };
-  const updated = normalizeProject(merged, req.params.name);
+  const updated = normalizeProject(merged, req.params.name, existing.metadata.organizationId || req.principal.Organization);
   updated.metadata.uid = existing.metadata.uid;
+  updated.metadata.organizationId = existing.metadata.organizationId || req.principal.Organization;
   updated.metadata.generation = existing.metadata.generation + 1;
   updated.status.observedGeneration = updated.metadata.generation;
   const fields = validateProject(updated);
@@ -1089,11 +1433,8 @@ app.patch('/v1/projects/:name', authenticate, requireRole('developer'), idempote
   return res.json(updated);
 });
 
-app.delete('/v1/projects/:name', authenticate, requireRole('admin'), idempotencyMiddleware, (req, res) => {
-  const existing = store.getProject(req.params.name);
-  if (!existing) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
+app.delete('/v1/projects/:name', authenticate, authorizeProject('admin'), idempotencyMiddleware, (req, res) => {
+  const existing = req.project;
   const { generation, error } = parseIfMatch(req);
   if (error) {
     return sendError(res, 428, 'precondition_required', error);
@@ -1101,6 +1442,9 @@ app.delete('/v1/projects/:name', authenticate, requireRole('admin'), idempotency
   if (existing.metadata.generation !== generation) {
     return sendError(res, 409, 'resource_version_conflict', 'project generation mismatch');
   }
+  const guard = verifyDestructiveAction(req, res, req.params.name);
+  if (!guard) return;
+
   if (store.listDatabases(req.params.name).length > 0) {
     return sendError(res, 409, 'project_not_empty', 'project has active database instances; delete child databases first');
   }
@@ -1112,32 +1456,83 @@ app.delete('/v1/projects/:name', authenticate, requireRole('admin'), idempotency
     resourceName: req.params.name,
     project: req.params.name,
     status: 'Ready',
-    message: 'Project deleted',
+    message: `Project deleted (reason: ${guard.reason})`,
   });
   recordAudit(req, {
     eventType: 'project.delete',
     resourceType: 'Project',
     resourceId: req.params.name,
     outcome: 'success',
-    summary: `Deleted project "${req.params.name}"`,
+    summary: `Deleted project "${req.params.name}" — reason: ${guard.reason}`,
   });
 
   return res.status(202).json({ status: 'deleting', name: req.params.name });
 });
 
-// DatabaseInstance CRUD
-app.get('/v1/projects/:name/databases', authenticate, (req, res) => {
-  if (!store.getProject(req.params.name)) {
-    return sendError(res, 404, 'not_found', 'project not found');
+app.get('/v1/projects/:name/members', authenticate, authorizeProject('viewer'), (req, res) => {
+  return res.json({ items: store.listProjectMemberships(req.params.name) });
+});
+
+function handleUpsertProjectMember(req, res) {
+  const userId = String(req.body?.userId || '').trim();
+  const role = String(req.body?.role || 'developer').trim();
+  if (!userId) {
+    return sendError(res, 422, 'validation_failed', 'userId is required');
   }
+  if (!VALID_ROLES.has(role)) {
+    return sendError(res, 422, 'validation_failed', 'invalid role');
+  }
+  if (role === 'owner' && req.principal.Role !== 'owner') {
+    return sendError(res, 403, 'forbidden', 'only an organization owner can grant the owner project role');
+  }
+  const targetUser = store.getUserById(userId);
+  if (!targetUser || targetUser.status !== 'active' || targetUser.organizationId !== req.principal.Organization) {
+    return sendError(res, 404, 'not_found', 'active user not found in this organization');
+  }
+  store.upsertProjectMembership(req.params.name, userId, role);
+
+  recordAudit(req, {
+    eventType: 'project.member.upsert',
+    resourceType: 'ProjectMembership',
+    resourceId: `${req.params.name}/${targetUser.email}`,
+    outcome: 'success',
+    summary: `Granted project role "${role}" to ${targetUser.email} on ${req.params.name}`,
+  });
+
+  return res.json({
+    project: req.params.name,
+    userId: targetUser.userId,
+    username: targetUser.username,
+    email: targetUser.email,
+    displayName: targetUser.displayName,
+    role,
+  });
+}
+
+app.put('/v1/projects/:name/members', authenticate, authorizeProject('admin'), handleUpsertProjectMember);
+app.post('/v1/projects/:name/members', authenticate, authorizeProject('admin'), handleUpsertProjectMember);
+
+app.delete('/v1/projects/:name/members/:userId', authenticate, authorizeProject('admin'), (req, res) => {
+  if (!store.deleteProjectMembership(req.params.name, req.params.userId)) {
+    return sendError(res, 404, 'not_found', 'project membership not found');
+  }
+  recordAudit(req, {
+    eventType: 'project.member.delete',
+    resourceType: 'ProjectMembership',
+    resourceId: `${req.params.name}/${req.params.userId}`,
+    outcome: 'success',
+    summary: `Revoked project membership for ${req.params.userId} on ${req.params.name}`,
+  });
+  return res.status(204).end();
+});
+
+// DatabaseInstance CRUD
+app.get('/v1/projects/:name/databases', authenticate, authorizeProject('viewer'), (req, res) => {
   return res.json({ items: store.listDatabases(req.params.name) });
 });
 
-app.post('/v1/projects/:name/databases', authenticate, requireRole('developer'), idempotencyMiddleware, (req, res) => {
+app.post('/v1/projects/:name/databases', authenticate, authorizeProject('developer'), idempotencyMiddleware, async (req, res) => {
   const projectName = req.params.name;
-  if (!store.getProject(projectName)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
   const bodyProject = req.body?.metadata?.project;
   if (bodyProject && bodyProject !== projectName) {
     return sendError(res, 400, 'project_mismatch', 'metadata.project must match the URL project');
@@ -1150,6 +1545,14 @@ app.post('/v1/projects/:name/databases', authenticate, requireRole('developer'),
   if (store.getDatabase(projectName, db.metadata.name)) {
     return sendError(res, 409, 'resource_version_conflict', `database ${db.metadata.name} already exists`);
   }
+
+  const secretsMap = getProjectSecretsMap(projectName);
+  const adapterState = await provisionDatabaseAdapter(projectName, db, secretsMap);
+  db.status.phase = adapterState.phase;
+  db.status.adapter = adapterState.adapter;
+  db.status.message = adapterState.message;
+  db.status.lastReconciledAt = new Date().toISOString();
+
   store.saveDatabase(db);
 
   store.saveAllocation(projectName, {
@@ -1164,15 +1567,15 @@ app.post('/v1/projects/:name/databases', authenticate, requireRole('developer'),
     resourceKind: 'DatabaseInstance',
     resourceName: db.metadata.name,
     project: projectName,
-    status: 'Ready',
-    message: `Provisioned ${db.spec.engine} (${db.spec.plan}, ${db.spec.storage.size})`,
+    status: db.status.phase,
+    message: db.status.message,
   });
   recordAudit(req, {
     eventType: 'database.create',
     resourceType: 'DatabaseInstance',
     resourceId: `${projectName}/${db.metadata.name}`,
     outcome: 'success',
-    summary: `Created ${db.spec.engine} database "${db.metadata.name}" in ${projectName}`,
+    summary: `Created ${db.spec.engine} database "${db.metadata.name}" (${adapterState.adapter}: ${adapterState.phase})`,
   });
 
   res.setHeader('ETag', `"${db.metadata.generation}"`);
@@ -1180,7 +1583,7 @@ app.post('/v1/projects/:name/databases', authenticate, requireRole('developer'),
   return res.status(202).json(db);
 });
 
-app.get('/v1/projects/:name/databases/:dbName', authenticate, (req, res) => {
+app.get('/v1/projects/:name/databases/:dbName', authenticate, authorizeProject('viewer'), (req, res) => {
   const db = store.getDatabase(req.params.name, req.params.dbName);
   if (!db) {
     return sendError(res, 404, 'not_found', 'database instance not found');
@@ -1189,7 +1592,7 @@ app.get('/v1/projects/:name/databases/:dbName', authenticate, (req, res) => {
   return res.json(db);
 });
 
-app.patch('/v1/projects/:name/databases/:dbName', authenticate, requireRole('developer'), idempotencyMiddleware, (req, res) => {
+app.patch('/v1/projects/:name/databases/:dbName', authenticate, authorizeProject('developer'), idempotencyMiddleware, (req, res) => {
   const existing = store.getDatabase(req.params.name, req.params.dbName);
   if (!existing) {
     return sendError(res, 404, 'not_found', 'database instance not found');
@@ -1231,7 +1634,7 @@ app.patch('/v1/projects/:name/databases/:dbName', authenticate, requireRole('dev
   return res.json(updated);
 });
 
-app.delete('/v1/projects/:name/databases/:dbName', authenticate, requireRole('operator'), idempotencyMiddleware, (req, res) => {
+app.delete('/v1/projects/:name/databases/:dbName', authenticate, authorizeProject('operator'), idempotencyMiddleware, (req, res) => {
   const existing = store.getDatabase(req.params.name, req.params.dbName);
   if (!existing) {
     return sendError(res, 404, 'not_found', 'database instance not found');
@@ -1243,6 +1646,9 @@ app.delete('/v1/projects/:name/databases/:dbName', authenticate, requireRole('op
   if (existing.metadata.generation !== generation) {
     return sendError(res, 409, 'resource_version_conflict', 'database generation mismatch');
   }
+  const guard = verifyDestructiveAction(req, res, req.params.dbName);
+  if (!guard) return;
+
   store.deleteDatabase(req.params.name, req.params.dbName);
   store.deleteAllocation(req.params.name, req.params.dbName);
 
@@ -1252,21 +1658,53 @@ app.delete('/v1/projects/:name/databases/:dbName', authenticate, requireRole('op
     resourceName: req.params.dbName,
     project: req.params.name,
     status: 'Ready',
-    message: 'Database instance deprovisioned',
+    message: `Database instance deprovisioned (reason: ${guard.reason})`,
   });
   recordAudit(req, {
     eventType: 'database.delete',
     resourceType: 'DatabaseInstance',
     resourceId: `${req.params.name}/${req.params.dbName}`,
     outcome: 'success',
-    summary: `Deleted database "${req.params.dbName}" from ${req.params.name}`,
+    summary: `Deleted database "${req.params.dbName}" from ${req.params.name} — reason: ${guard.reason}`,
   });
 
   return res.status(202).json({ status: 'deleting', name: req.params.dbName });
 });
 
-// Database Records / Vector Explorer
-app.get('/v1/projects/:name/databases/:dbName/records', authenticate, (req, res) => {
+// Database Health Poll, Semantic Search & Records
+app.post('/v1/projects/:name/databases/:dbName/health', authenticate, authorizeProject('viewer'), async (req, res) => {
+  const db = store.getDatabase(req.params.name, req.params.dbName);
+  if (!db) {
+    return sendError(res, 404, 'not_found', 'database instance not found');
+  }
+  const secretsMap = getProjectSecretsMap(req.params.name);
+  const health = await checkDatabaseHealth(req.params.name, db, secretsMap);
+  db.status.phase = health.phase;
+  db.status.adapter = health.adapter;
+  db.status.message = health.message;
+  db.status.lastReconciledAt = health.checkedAt;
+  store.saveDatabase(db);
+
+  return res.json({ database: db, health });
+});
+
+app.post('/v1/projects/:name/databases/:dbName/search', authenticate, authorizeProject('viewer'), async (req, res) => {
+  const db = store.getDatabase(req.params.name, req.params.dbName);
+  if (!db) {
+    return sendError(res, 404, 'not_found', 'database instance not found');
+  }
+  const query = String(req.body?.query || '').trim();
+  if (!query) {
+    return sendError(res, 422, 'validation_failed', 'search query is required');
+  }
+  const topK = Number(req.body?.topK) || 5;
+  const records = store.listDbRecords(req.params.name, req.params.dbName);
+  const secretsMap = getProjectSecretsMap(req.params.name);
+  const result = await searchVectorDatabase(req.params.name, db, records, { query, topK }, secretsMap);
+  return res.json({ database: db.metadata.name, query, adapter: result.adapter, items: result.items });
+});
+
+app.get('/v1/projects/:name/databases/:dbName/records', authenticate, authorizeProject('viewer'), (req, res) => {
   if (!store.getDatabase(req.params.name, req.params.dbName)) {
     return sendError(res, 404, 'not_found', 'database instance not found');
   }
@@ -1283,8 +1721,9 @@ app.get('/v1/projects/:name/databases/:dbName/records', authenticate, (req, res)
   return res.json({ items });
 });
 
-app.post('/v1/projects/:name/databases/:dbName/records', authenticate, requireRole('developer'), (req, res) => {
-  if (!store.getDatabase(req.params.name, req.params.dbName)) {
+app.post('/v1/projects/:name/databases/:dbName/records', authenticate, authorizeProject('developer'), async (req, res) => {
+  const db = store.getDatabase(req.params.name, req.params.dbName);
+  if (!db) {
     return sendError(res, 404, 'not_found', 'database instance not found');
   }
   const text = String(req.body?.text || '').trim();
@@ -1305,24 +1744,27 @@ app.post('/v1/projects/:name/databases/:dbName/records', authenticate, requireRo
     id,
     text,
     metadata,
-    vectorPreview: makePreviewVector(text),
+    vectorPreview: embedText(text),
     dimensions,
     createdAt: new Date().toISOString(),
   };
 
   store.upsertDbRecord(req.params.name, req.params.dbName, record);
+  const secretsMap = getProjectSecretsMap(req.params.name);
+  const remoteSync = await syncRecordToRemoteVector(req.params.name, db, record, secretsMap);
+
   recordAudit(req, {
     eventType: 'database.record.upsert',
     resourceType: 'DatabaseRecord',
     resourceId: `${req.params.name}/${req.params.dbName}/${id}`,
     outcome: 'success',
-    summary: `Upserted vector record "${id}" into ${req.params.dbName}`,
+    summary: `Upserted vector record "${id}" into ${req.params.dbName} (${remoteSync.adapter})`,
   });
 
-  return res.status(201).json(record);
+  return res.status(201).json({ ...record, remoteSync });
 });
 
-app.delete('/v1/projects/:name/databases/:dbName/records/:recordId', authenticate, requireRole('developer'), (req, res) => {
+app.delete('/v1/projects/:name/databases/:dbName/records/:recordId', authenticate, authorizeProject('developer'), (req, res) => {
   if (!store.deleteDbRecord(req.params.name, req.params.dbName, req.params.recordId)) {
     return sendError(res, 404, 'not_found', 'database record not found');
   }
@@ -1337,18 +1779,12 @@ app.delete('/v1/projects/:name/databases/:dbName/records/:recordId', authenticat
 });
 
 // Storage Buckets, Objects, and Signed URLs
-app.get('/v1/projects/:name/buckets', authenticate, (req, res) => {
-  if (!store.getProject(req.params.name)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
+app.get('/v1/projects/:name/buckets', authenticate, authorizeProject('viewer'), (req, res) => {
   return res.json({ items: store.listBuckets(req.params.name) });
 });
 
-app.post('/v1/projects/:name/buckets', authenticate, requireRole('developer'), idempotencyMiddleware, (req, res) => {
+app.post('/v1/projects/:name/buckets', authenticate, authorizeProject('developer'), idempotencyMiddleware, (req, res) => {
   const projectName = req.params.name;
-  if (!store.getProject(projectName)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
   const name = String(req.body?.metadata?.name || req.body?.name || '').trim();
   const visibility = String(req.body?.spec?.visibility || req.body?.visibility || 'private').trim();
   const versioning = req.body?.spec?.versioning !== undefined ? Boolean(req.body.spec.versioning) : Boolean(req.body?.versioning ?? true);
@@ -1389,7 +1825,7 @@ app.post('/v1/projects/:name/buckets', authenticate, requireRole('developer'), i
       phase: 'Ready',
       objectCount: 0,
       totalBytes: 0,
-      message: 'SQLite-backed preview bucket active',
+      message: 'Filesystem object volume active',
       lastReconciledAt: now,
     },
   };
@@ -1401,7 +1837,7 @@ app.post('/v1/projects/:name/buckets', authenticate, requireRole('developer'), i
     resourceName: name,
     project: projectName,
     status: 'Ready',
-    message: `Provisioned ${visibility} bucket (versioning ${versioning ? 'on' : 'off'})`,
+    message: `Provisioned ${visibility} bucket (filesystem volume)`,
   });
   recordAudit(req, {
     eventType: 'storage.bucket.create',
@@ -1414,13 +1850,17 @@ app.post('/v1/projects/:name/buckets', authenticate, requireRole('developer'), i
   return res.status(201).json(bucket);
 });
 
-app.delete('/v1/projects/:name/buckets/:bucket', authenticate, requireRole('operator'), (req, res) => {
+app.delete('/v1/projects/:name/buckets/:bucket', authenticate, authorizeProject('operator'), (req, res) => {
   const projectName = req.params.name;
   const bucketName = req.params.bucket;
   if (!store.getBucket(projectName, bucketName)) {
     return sendError(res, 404, 'not_found', 'storage bucket not found');
   }
+  const guard = verifyDestructiveAction(req, res, bucketName);
+  if (!guard) return;
+
   store.deleteBucket(projectName, bucketName);
+  objectStore.deleteBucketDir(projectName, bucketName);
 
   recordOperation(req, {
     action: `delete StorageBucket/${bucketName}`,
@@ -1428,43 +1868,49 @@ app.delete('/v1/projects/:name/buckets/:bucket', authenticate, requireRole('oper
     resourceName: bucketName,
     project: projectName,
     status: 'Ready',
-    message: 'Storage bucket deleted',
+    message: `Storage bucket deleted (reason: ${guard.reason})`,
   });
   recordAudit(req, {
     eventType: 'storage.bucket.delete',
     resourceType: 'StorageBucket',
     resourceId: `${projectName}/${bucketName}`,
     outcome: 'success',
-    summary: `Deleted storage bucket "${bucketName}" from ${projectName}`,
+    summary: `Deleted storage bucket "${bucketName}" from ${projectName} — reason: ${guard.reason}`,
   });
 
   return res.status(204).end();
 });
 
-app.get('/v1/projects/:name/buckets/:bucket/objects', authenticate, (req, res) => {
+app.get('/v1/projects/:name/buckets/:bucket/objects', authenticate, authorizeProject('viewer'), (req, res) => {
   const projectName = req.params.name;
   const bucketName = req.params.bucket;
   if (!store.getBucket(projectName, bucketName)) {
     return sendError(res, 404, 'not_found', 'storage bucket not found');
   }
-  const items = store.listBucketObjects(projectName, bucketName).map(({ key, contentType, size, etag, updatedAt, contentBase64 }) => ({
-    key,
-    contentType,
-    size,
-    etag,
-    updatedAt,
-    previewText:
-      contentType.startsWith('text/') || contentType.includes('json')
-        ? Buffer.from(contentBase64, 'base64').toString('utf8').slice(0, 2000)
-        : '',
-  }));
-  return res.json({ items });
+  const items = store.listBucketObjects(projectName, bucketName).map(({ key, contentType, size, etag, updatedAt, contentBase64 }) => {
+    let previewText = '';
+    if (contentType.startsWith('text/') || contentType.includes('json')) {
+      const buf = objectStore.getObjectBuffer(projectName, bucketName, key, contentBase64);
+      previewText = buf ? buf.toString('utf8').slice(0, 2000) : '';
+    }
+    return {
+      key,
+      contentType,
+      size,
+      etag,
+      updatedAt,
+      storageBackend: objectStore.backendName,
+      previewText,
+    };
+  });
+  return res.json({ items, storageBackend: objectStore.backendName });
 });
 
-app.post('/v1/projects/:name/buckets/:bucket/objects', authenticate, requireRole('developer'), (req, res) => {
+app.post('/v1/projects/:name/buckets/:bucket/objects', authenticate, authorizeProject('developer'), (req, res) => {
   const projectName = req.params.name;
   const bucketName = req.params.bucket;
-  if (!store.getBucket(projectName, bucketName)) {
+  const bucket = store.getBucket(projectName, bucketName);
+  if (!bucket) {
     return sendError(res, 404, 'not_found', 'storage bucket not found');
   }
   const key = String(req.body?.key || '').trim();
@@ -1476,12 +1922,18 @@ app.post('/v1/projects/:name/buckets/:bucket/objects', authenticate, requireRole
   const isBase64 = Boolean(req.body?.isBase64);
   const rawContent = String(req.body?.content ?? '');
   const buf = isBase64 ? Buffer.from(rawContent, 'base64') : Buffer.from(rawContent, 'utf8');
+  const maxBytes = (Number(bucket.spec?.maxObjectSizeMb) || 25) * 1024 * 1024;
+  if (buf.byteLength > maxBytes) {
+    return sendError(res, 413, 'payload_too_large', `object exceeds maxObjectSizeMb (${bucket.spec?.maxObjectSizeMb || 25} MB)`);
+  }
+
+  const stored = objectStore.putObject(projectName, bucketName, key, buf);
   const obj = {
     key,
     contentType,
-    size: buf.byteLength,
-    contentBase64: buf.toString('base64'),
-    etag: crypto.createHash('md5').update(buf).digest('hex'),
+    size: stored.size,
+    contentBase64: '',
+    etag: stored.etag,
     updatedAt: new Date().toISOString(),
   };
 
@@ -1493,7 +1945,7 @@ app.post('/v1/projects/:name/buckets/:bucket/objects', authenticate, requireRole
     resourceName: `${bucketName}/${key}`,
     project: projectName,
     status: 'Ready',
-    message: `Stored ${obj.size} bytes (${contentType})`,
+    message: `Stored ${obj.size} bytes (${contentType}) to ${objectStore.backendName}`,
   });
   recordAudit(req, {
     eventType: 'storage.object.put',
@@ -1509,17 +1961,24 @@ app.post('/v1/projects/:name/buckets/:bucket/objects', authenticate, requireRole
     size: obj.size,
     etag: obj.etag,
     updatedAt: obj.updatedAt,
+    storageBackend: objectStore.backendName,
   });
 });
 
-app.delete('/v1/projects/:name/buckets/:bucket/objects', authenticate, requireRole('developer'), (req, res) => {
+app.delete('/v1/projects/:name/buckets/:bucket/objects', authenticate, authorizeProject('developer'), (req, res) => {
   const projectName = req.params.name;
   const bucketName = req.params.bucket;
   const key = String(req.query.key || '').trim();
   if (!store.getBucket(projectName, bucketName)) {
     return sendError(res, 404, 'not_found', 'storage bucket not found');
   }
-  if (!key || !store.deleteBucketObject(projectName, bucketName, key)) {
+  const keyErr = validateObjectKey(key);
+  if (keyErr) {
+    return sendError(res, 422, 'validation_failed', keyErr);
+  }
+  const deletedSql = store.deleteBucketObject(projectName, bucketName, key);
+  const deletedDisk = objectStore.deleteObject(projectName, bucketName, key);
+  if (!deletedSql && !deletedDisk) {
     return sendError(res, 404, 'not_found', 'object not found');
   }
   recordAudit(req, {
@@ -1537,18 +1996,41 @@ function signObjectAccess({ method, project, bucket, key, expires }) {
   return crypto.createHmac('sha256', STORAGE_SIGNING_SECRET).update(canonical).digest('hex');
 }
 
-app.post('/v1/projects/:name/buckets/:bucket/signed-url', authenticate, (req, res) => {
+function verifySignedObjectRequest(req, expectedMethod) {
+  const projectName = req.params.project;
+  const bucketName = req.params.bucket;
+  const key = String(req.query.key || '');
+  const method = String(req.query.method || expectedMethod).toUpperCase();
+  const expires = Number.parseInt(String(req.query.expires || ''), 10);
+  const sig = String(req.query.sig || '');
+
+  if (method !== expectedMethod || !key || validateObjectKey(key) || !Number.isInteger(expires) || expires * 1000 <= Date.now()) {
+    return { error: 'signed URL is invalid or expired' };
+  }
+  const expected = signObjectAccess({ method: expectedMethod, project: projectName, bucket: bucketName, key, expires });
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { error: 'signed URL signature mismatch' };
+  }
+  return { projectName, bucketName, key };
+}
+
+app.post('/v1/projects/:name/buckets/:bucket/signed-url', authenticate, authorizeProject('viewer'), (req, res) => {
   const projectName = req.params.name;
   const bucketName = req.params.bucket;
   if (!store.getBucket(projectName, bucketName)) {
     return sendError(res, 404, 'not_found', 'storage bucket not found');
+  }
+  const method = String(req.body?.method || 'GET').toUpperCase();
+  if (method === 'PUT' && (ROLE_RANK[req.projectRole] || 0) < ROLE_RANK.developer) {
+    return sendError(res, 403, 'forbidden', 'requires project developer access or higher for PUT signed URLs');
   }
   const key = String(req.body?.key || '').trim();
   const keyErr = validateObjectKey(key);
   if (keyErr) {
     return sendError(res, 422, 'validation_failed', keyErr);
   }
-  const method = String(req.body?.method || 'GET').toUpperCase();
   if (!['GET', 'PUT'].includes(method)) {
     return sendError(res, 422, 'validation_failed', 'method must be GET or PUT');
   }
@@ -1577,44 +2059,93 @@ app.post('/v1/projects/:name/buckets/:bucket/signed-url', authenticate, (req, re
 });
 
 app.get('/objects/:project/:bucket', (req, res) => {
-  const projectName = req.params.project;
-  const bucketName = req.params.bucket;
-  const key = String(req.query.key || '');
-  const method = String(req.query.method || 'GET').toUpperCase();
-  const expires = Number.parseInt(String(req.query.expires || ''), 10);
-  const sig = String(req.query.sig || '');
-
-  if (method !== 'GET' || !key || !Number.isInteger(expires) || expires * 1000 <= Date.now()) {
-    return sendError(res, 403, 'invalid_signature', 'signed URL is invalid or expired');
+  const verified = verifySignedObjectRequest(req, 'GET');
+  if (verified.error) {
+    return sendError(res, 403, 'invalid_signature', verified.error);
   }
-  const expected = signObjectAccess({ method: 'GET', project: projectName, bucket: bucketName, key, expires });
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return sendError(res, 403, 'invalid_signature', 'signed URL signature mismatch');
-  }
+  const { projectName, bucketName, key } = verified;
   const obj = store.getBucketObject(projectName, bucketName, key);
   if (!obj) {
     return sendError(res, 404, 'not_found', 'object not found');
   }
+  const buf = objectStore.getObjectBuffer(projectName, bucketName, key, obj.contentBase64);
+  if (!buf) {
+    return sendError(res, 404, 'not_found', 'object data not found');
+  }
   res.setHeader('Content-Type', obj.contentType || 'application/octet-stream');
   res.setHeader('ETag', `"${obj.etag}"`);
-  return res.send(Buffer.from(obj.contentBase64, 'base64'));
+  return res.send(buf);
+});
+
+app.put('/objects/:project/:bucket', express.raw({ type: '*/*', limit: '25mb' }), (req, res) => {
+  const verified = verifySignedObjectRequest(req, 'PUT');
+  if (verified.error) {
+    return sendError(res, 403, 'invalid_signature', verified.error);
+  }
+  const { projectName, bucketName, key } = verified;
+  const bucket = store.getBucket(projectName, bucketName);
+  if (!bucket) {
+    return sendError(res, 404, 'not_found', 'storage bucket not found');
+  }
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+  const maxBytes = (Number(bucket.spec?.maxObjectSizeMb) || 25) * 1024 * 1024;
+  if (buf.byteLength > maxBytes) {
+    return sendError(res, 413, 'payload_too_large', `object exceeds maxObjectSizeMb (${bucket.spec?.maxObjectSizeMb || 25} MB)`);
+  }
+  const contentType = String(req.get('Content-Type') || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
+  const stored = objectStore.putObject(projectName, bucketName, key, buf);
+  const obj = {
+    key,
+    contentType,
+    size: stored.size,
+    contentBase64: '',
+    etag: stored.etag,
+    updatedAt: new Date().toISOString(),
+  };
+  store.upsertBucketObject(projectName, bucketName, obj);
+
+  const project = store.getProject(projectName);
+  const organizationId = project?.metadata?.organizationId || LOCAL_ORG_ID;
+  recordOperation(
+    { requestId: req.requestId, principal: { Email: 'signed-url', Organization: organizationId } },
+    {
+      action: `signed-put ${bucketName}/${key}`,
+      resourceKind: 'StorageObject',
+      resourceName: `${bucketName}/${key}`,
+      project: projectName,
+      status: 'Ready',
+      message: `Uploaded ${obj.size} bytes via signed PUT URL`,
+      organizationId,
+    },
+  );
+  recordAudit(req, {
+    eventType: 'storage.object.signed_put',
+    resourceType: 'StorageObject',
+    resourceId: `${projectName}/${bucketName}/${key}`,
+    outcome: 'success',
+    actorEmail: 'signed-url',
+    organizationId,
+    summary: `Uploaded "${key}" (${obj.size} B) via verified signed PUT URL`,
+  });
+
+  res.setHeader('ETag', `"${obj.etag}"`);
+  return res.status(201).json({
+    key: obj.key,
+    contentType: obj.contentType,
+    size: obj.size,
+    etag: obj.etag,
+    updatedAt: obj.updatedAt,
+    storageBackend: objectStore.backendName,
+  });
 });
 
 // Agent Functions
-app.get('/v1/projects/:name/functions', authenticate, (req, res) => {
-  if (!store.getProject(req.params.name)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
+app.get('/v1/projects/:name/functions', authenticate, authorizeProject('viewer'), (req, res) => {
   return res.json({ items: store.listFunctions(req.params.name) });
 });
 
-app.post('/v1/projects/:name/functions', authenticate, requireRole('developer'), idempotencyMiddleware, (req, res) => {
+app.post('/v1/projects/:name/functions', authenticate, authorizeProject('developer'), idempotencyMiddleware, (req, res) => {
   const projectName = req.params.name;
-  if (!store.getProject(projectName)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
   const name = String(req.body?.metadata?.name || req.body?.name || '').trim();
   const runtime = String(req.body?.spec?.runtime || req.body?.runtime || 'python3.12').trim();
   const entrypoint = String(req.body?.spec?.entrypoint || req.body?.entrypoint || 'app:handle').trim();
@@ -1623,6 +2154,12 @@ app.post('/v1/projects/:name/functions', authenticate, requireRole('developer'),
   const vectorBinding = String(req.body?.vectorBinding || '').trim();
   const storageBinding = String(req.body?.storageBinding || '').trim();
   const modelBinding = String(req.body?.modelBinding || '').trim();
+  const rawSecretBindings = req.body?.secretBindings ?? req.body?.spec?.bindings?.secrets ?? [];
+  const secretBindings = Array.isArray(rawSecretBindings)
+    ? rawSecretBindings.map((s) => String(s || '').trim()).filter((s) => SECRET_NAME_PATTERN.test(s))
+    : [];
+  const code = String(req.body?.spec?.code ?? req.body?.code ?? '').trim() || defaultFunctionCode(runtime, name || 'agent');
+  const timeout = String(req.body?.timeout || req.body?.spec?.resources?.timeout || '10s').trim();
 
   const fields = [];
   if (!NAME_PATTERN.test(name)) {
@@ -1658,11 +2195,12 @@ app.post('/v1/projects/:name/functions', authenticate, requireRole('developer'),
       runtime,
       entrypoint,
       isolation,
+      code,
       triggers: [{ http: { path: httpPath.startsWith('/') ? httpPath : `/${httpPath}`, auth: 'project-key' } }],
       resources: {
         cpu: String(req.body?.cpu || '250m'),
         memory: String(req.body?.memory || '512Mi'),
-        timeout: '300s',
+        timeout,
         concurrency: 10,
         gpu: 0,
       },
@@ -1670,13 +2208,14 @@ app.post('/v1/projects/:name/functions', authenticate, requireRole('developer'),
         vector: vectorBinding ? [{ instance: vectorBinding, access: 'read-write' }] : [],
         storage: storageBinding ? [{ bucket: storageBinding, access: 'read' }] : [],
         models: modelBinding ? [{ alias: modelBinding }] : [],
+        secrets: secretBindings,
       },
     },
     status: {
       phase: 'Ready',
       invocations: 0,
       lastInvokedAt: null,
-      message: 'Local preview runner ready',
+      message: 'Isolated worker process runner ready',
       lastReconciledAt: now,
     },
   };
@@ -1707,7 +2246,7 @@ app.post('/v1/projects/:name/functions', authenticate, requireRole('developer'),
   return res.status(201).json(fn);
 });
 
-app.delete('/v1/projects/:name/functions/:fnName', authenticate, requireRole('operator'), (req, res) => {
+app.delete('/v1/projects/:name/functions/:fnName', authenticate, authorizeProject('operator'), (req, res) => {
   if (!store.deleteFunction(req.params.name, req.params.fnName)) {
     return sendError(res, 404, 'not_found', 'agent function not found');
   }
@@ -1732,7 +2271,7 @@ app.delete('/v1/projects/:name/functions/:fnName', authenticate, requireRole('op
   return res.status(204).end();
 });
 
-app.post('/v1/projects/:name/functions/:fnName/invoke', authenticate, (req, res) => {
+app.post('/v1/projects/:name/functions/:fnName/invoke', authenticate, authorizeProject('developer'), async (req, res) => {
   const projectName = req.params.name;
   const fnName = req.params.fnName;
   const fn = store.getFunction(projectName, fnName);
@@ -1740,79 +2279,229 @@ app.post('/v1/projects/:name/functions/:fnName/invoke', authenticate, (req, res)
     return sendError(res, 404, 'not_found', 'agent function not found');
   }
 
-  const start = Date.now();
   const payload = req.body?.payload ?? { query: 'How do I rotate an API key?' };
   const queryText = typeof payload === 'string' ? payload : String(payload.query || payload.prompt || JSON.stringify(payload));
+  const projectRules = store.listGuardrailRules(projectName);
+
+  const inputGuard = evaluateGuardrails({ rules: projectRules, phase: 'input', text: queryText });
+  if (inputGuard.blocked) {
+    recordTrace({
+      store,
+      projectName,
+      kind: 'function',
+      name: fnName,
+      status: 'blocked',
+      durationMs: 0,
+      actor: req.principal.Email,
+      attributes: { reason: 'guardrail_blocked', matchedRules: inputGuard.matchedRules },
+      error: 'Blocked by input guardrail rule',
+    });
+    recordAudit(req, {
+      eventType: 'guardrail.block',
+      resourceType: 'AgentFunction',
+      resourceId: `${projectName}/${fnName}`,
+      outcome: 'failure',
+      summary: `Blocked invocation of "${fnName}" (${inputGuard.matchedRules.map((r) => r.rule).join(', ')})`,
+    });
+    return sendError(res, 403, 'guardrail_blocked', 'invocation blocked by project guardrail policy', inputGuard.matchedRules);
+  }
+  if (inputGuard.requiresApproval) {
+    const check = verifyAndConsumeApproval({
+      store,
+      project: projectName,
+      approvalId: req.body?.approvalId,
+      action: 'function.invoke',
+      resourceType: 'AgentFunction',
+      resourceName: fnName,
+      payload,
+      actorEmail: req.principal.Email,
+    });
+    if (!check.approved) {
+      const pending = createPendingApproval({
+        store,
+        project: projectName,
+        action: 'function.invoke',
+        resourceType: 'AgentFunction',
+        resourceName: fnName,
+        payload,
+        requestedBy: req.principal.Email,
+        reason: `Input matched approval rule (${inputGuard.matchedRules.map((r) => r.rule).join(', ')})`,
+      });
+      return res.status(428).json({
+        error: 'human_approval_required',
+        code: check.reason,
+        message: 'Human approval is required before executing this function',
+        approval: pending,
+      });
+    }
+  }
+
+  const effectivePayload =
+    inputGuard.redacted && typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+      ? { ...payload, ...(payload.query ? { query: inputGuard.text } : {}), ...(payload.prompt ? { prompt: inputGuard.text } : {}) }
+      : inputGuard.redacted
+        ? { query: inputGuard.text }
+        : typeof payload === 'string'
+          ? { query: payload }
+          : payload;
 
   const boundDbName = fn.spec.bindings?.vector?.[0]?.instance;
   const boundBucketName = fn.spec.bindings?.storage?.[0]?.bucket;
   const boundModelAlias = fn.spec.bindings?.models?.[0]?.alias;
+  const boundToolNames = fn.spec.bindings?.tools || [];
+  const allowedSecretNames = Array.isArray(fn.spec.bindings?.secrets) ? fn.spec.bindings.secrets : [];
 
-  const matchedRecords = boundDbName
-    ? store.listDbRecords(projectName, boundDbName).slice(0, 2).map((r) => ({ id: r.id, text: r.text }))
-    : [];
+  const allSecrets = getProjectSecretsMap(projectName);
+  const secretEnv = {};
+  for (const key of allowedSecretNames) {
+    if (allSecrets[key] !== undefined) secretEnv[key] = allSecrets[key];
+  }
+
+  let matchedRecords = [];
+  const ragStart = Date.now();
+  if (boundDbName) {
+    const dbObj = store.getDatabase(projectName, boundDbName);
+    const records = store.listDbRecords(projectName, boundDbName);
+    if (dbObj && records.length) {
+      const searched = await searchVectorDatabase(projectName, dbObj, records, { query: inputGuard.text || queryText, topK: 3 }, allSecrets);
+      matchedRecords = searched.items.map((r) => ({ id: r.id, score: r.score, text: r.text }));
+    }
+  }
+  const ragDurationMs = Date.now() - ragStart;
   const bucketCount = boundBucketName ? store.listBucketObjects(projectName, boundBucketName).length : 0;
+
+  let runResult;
+  try {
+    runResult = await runAgentFunction({
+      fn,
+      payload: effectivePayload,
+      contextData: {
+        functionName: fnName,
+        project: projectName,
+        retrievedContext: matchedRecords,
+        storageObjects: bucketCount,
+        modelAlias: boundModelAlias || null,
+        tools: boundToolNames,
+      },
+      secretEnv,
+      requestId: req.requestId,
+    });
+  } catch (err) {
+    recordTrace({
+      store,
+      projectName,
+      kind: 'function',
+      name: fnName,
+      status: 'error',
+      durationMs: ragDurationMs,
+      actor: req.principal.Email,
+      error: err.message,
+    });
+    if (err.code === 'runtime_unavailable') {
+      return sendError(res, 422, 'runtime_unavailable', err.message);
+    }
+    return sendError(res, 500, 'execution_failed', err.message);
+  }
+
+  let finalOutput = runResult.output;
+  if (runResult.status === 'succeeded' && finalOutput !== null && finalOutput !== undefined) {
+    const outStr = typeof finalOutput === 'string' ? finalOutput : JSON.stringify(finalOutput);
+    const outputGuard = evaluateGuardrails({ rules: projectRules, phase: 'output', text: outStr });
+    if (outputGuard.blocked) {
+      recordTrace({
+        store,
+        projectName,
+        kind: 'function',
+        name: fnName,
+        status: 'blocked',
+        durationMs: runResult.durationMs,
+        actor: req.principal.Email,
+        attributes: { matchedRules: outputGuard.matchedRules },
+        error: 'Blocked by output guardrail rule',
+      });
+      return sendError(res, 403, 'guardrail_blocked', 'function output blocked by guardrail policy', outputGuard.matchedRules);
+    }
+    if (outputGuard.redacted) {
+      try {
+        finalOutput = typeof finalOutput === 'string' ? outputGuard.text : JSON.parse(outputGuard.text);
+      } catch {
+        finalOutput = outputGuard.text;
+      }
+    }
+  }
 
   fn.status.invocations = (fn.status.invocations || 0) + 1;
   fn.status.lastInvokedAt = new Date().toISOString();
+  fn.status.lastIsolationMode = runResult.isolationMode;
+  fn.status.phase = runResult.status === 'succeeded' ? 'Ready' : 'Degraded';
   store.saveFunction(fn);
 
-  const durationMs = Math.max(12, Date.now() - start + 24);
-  const logs = [
-    `[runner] isolation=${fn.spec.isolation} runtime=${fn.spec.runtime} entrypoint=${fn.spec.entrypoint}`,
-    boundDbName ? `[binding:vector] queried ${boundDbName} (${matchedRecords.length} context hits)` : '[binding:vector] none',
-    boundBucketName ? `[binding:storage] mounted ${boundBucketName} (${bucketCount} objects)` : '[binding:storage] none',
-    boundModelAlias ? `[binding:model] routed completion via ${boundModelAlias}` : '[binding:model] none',
-  ];
+  const trace = recordTrace({
+    store,
+    projectName,
+    kind: 'function',
+    name: fnName,
+    status: runResult.status === 'succeeded' ? 'ok' : 'error',
+    durationMs: runResult.durationMs,
+    actor: req.principal.Email,
+    attributes: {
+      runtime: fn.spec.runtime,
+      isolationMode: runResult.isolationMode,
+      retrievedCount: matchedRecords.length,
+      guardrailsMatched: inputGuard.matchedRules.length,
+    },
+    spans: [
+      ...(boundDbName ? [{ name: `vector.search:${boundDbName}`, durationMs: ragDurationMs, status: 'ok', attributes: { hits: matchedRecords.length } }] : []),
+      { name: `worker.execute:${fn.spec.runtime}`, durationMs: runResult.durationMs, status: runResult.status === 'succeeded' ? 'ok' : 'error' },
+    ],
+    error: runResult.error,
+  });
 
   recordOperation(req, {
     action: `invoke AgentFunction/${fnName}`,
     resourceKind: 'AgentFunction',
     resourceName: fnName,
     project: projectName,
-    status: 'Ready',
-    message: `Executed in ${durationMs}ms (local preview runner)`,
+    status: runResult.status === 'succeeded' ? 'Ready' : 'Pending',
+    message: `Executed in ${runResult.durationMs}ms (${runResult.isolationMode})`,
   });
   recordAudit(req, {
     eventType: 'function.invoke',
     resourceType: 'AgentFunction',
     resourceId: `${projectName}/${fnName}`,
-    outcome: 'success',
-    summary: `Invoked "${fnName}" (${durationMs}ms)`,
+    outcome: runResult.status === 'succeeded' ? 'success' : 'failure',
+    summary: `Invoked "${fnName}" (${runResult.status}, ${runResult.durationMs}ms, ${runResult.isolationMode})`,
   });
 
-  return res.json({
+  return res.status(runResult.status === 'succeeded' ? 200 : 500).json({
     requestId: req.requestId,
+    traceId: trace.id,
     function: fnName,
-    durationMs,
-    status: 'succeeded',
-    output: {
-      answer: `Local preview response from ${fnName} for "${queryText.slice(0, 120)}"`,
-      retrievedContext: matchedRecords,
-      modelAlias: boundModelAlias || null,
-      note: 'Executed by preview runner; bind a K3s runtime for production container isolation.',
-    },
-    logs,
+    durationMs: runResult.durationMs,
+    status: runResult.status,
+    exitCode: runResult.exitCode,
+    isolationMode: runResult.isolationMode,
+    requestedIsolation: runResult.requestedIsolation,
+    sandboxVerified: runResult.sandboxVerified,
+    limits: runResult.limits,
+    output: finalOutput,
+    error: runResult.error,
+    logs: runResult.logs,
   });
 });
 
 // Model Gateway
-app.get('/v1/projects/:name/models', authenticate, (req, res) => {
-  if (!store.getProject(req.params.name)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
+app.get('/v1/projects/:name/models', authenticate, authorizeProject('viewer'), (req, res) => {
   return res.json({ items: store.listModels(req.params.name) });
 });
 
-app.post('/v1/projects/:name/models', authenticate, requireRole('developer'), idempotencyMiddleware, (req, res) => {
+app.post('/v1/projects/:name/models', authenticate, authorizeProject('developer'), idempotencyMiddleware, (req, res) => {
   const projectName = req.params.name;
-  if (!store.getProject(projectName)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
   const alias = String(req.body?.metadata?.alias || req.body?.alias || '').trim();
   const provider = String(req.body?.spec?.provider || req.body?.provider || 'ollama').trim();
   const modelName = String(req.body?.spec?.modelName || req.body?.modelName || '').trim();
   const endpointUrl = String(req.body?.spec?.endpointUrl || req.body?.endpointUrl || '').trim();
+  const apiKeySecret = String(req.body?.spec?.apiKeySecret || req.body?.apiKeySecret || '').trim().toUpperCase();
   const maxTokensPerRequest = Number(req.body?.maxTokensPerRequest) || 4096;
   const dailyTokenQuota = Number(req.body?.dailyTokenQuota) || 250000;
 
@@ -1826,8 +2515,11 @@ app.post('/v1/projects/:name/models', authenticate, requireRole('developer'), id
   if (!modelName) {
     fields.push({ field: 'modelName', message: 'modelName is required' });
   }
-  if (!endpointUrl || !/^https?:\/\//.test(endpointUrl)) {
-    fields.push({ field: 'endpointUrl', message: 'endpointUrl must start with http:// or https://' });
+  if (!endpointUrl || !/^https?:\/\//.test(endpointUrl) || isBlockedMetadataUrl(endpointUrl)) {
+    fields.push({ field: 'endpointUrl', message: 'endpointUrl must be a valid non-metadata http:// or https:// URL' });
+  }
+  if (apiKeySecret && !SECRET_NAME_PATTERN.test(apiKeySecret)) {
+    fields.push({ field: 'apiKeySecret', message: 'apiKeySecret must match UPPER_SNAKE_CASE secret name' });
   }
   if (fields.length > 0) {
     return sendError(res, 422, 'validation_failed', 'request validation failed', fields);
@@ -1850,6 +2542,7 @@ app.post('/v1/projects/:name/models', authenticate, requireRole('developer'), id
       provider,
       modelName,
       endpointUrl,
+      ...(apiKeySecret ? { apiKeySecret } : {}),
       maxTokensPerRequest,
       dailyTokenQuota,
     },
@@ -1858,7 +2551,9 @@ app.post('/v1/projects/:name/models', authenticate, requireRole('developer'), id
       requests: 0,
       promptTokens: 0,
       completionTokens: 0,
-      message: 'Model gateway local preview accounting active',
+      lastLatencyMs: null,
+      lastAccountingMode: 'pending-check',
+      message: 'Model gateway endpoint registered',
       lastCheckedAt: now,
     },
   };
@@ -1883,7 +2578,7 @@ app.post('/v1/projects/:name/models', authenticate, requireRole('developer'), id
   return res.status(201).json(model);
 });
 
-app.delete('/v1/projects/:name/models/:alias', authenticate, requireRole('operator'), (req, res) => {
+app.delete('/v1/projects/:name/models/:alias', authenticate, authorizeProject('operator'), (req, res) => {
   if (!store.deleteModel(req.params.name, req.params.alias)) {
     return sendError(res, 404, 'not_found', 'model endpoint not found');
   }
@@ -1907,60 +2602,875 @@ app.delete('/v1/projects/:name/models/:alias', authenticate, requireRole('operat
   return res.status(204).end();
 });
 
-app.post('/v1/projects/:name/models/:alias/test', authenticate, (req, res) => {
+app.post('/v1/projects/:name/models/:alias/test', authenticate, authorizeProject('developer'), async (req, res) => {
   const model = store.getModel(req.params.name, req.params.alias);
   if (!model) {
     return sendError(res, 404, 'not_found', 'model endpoint not found');
   }
   const prompt = String(req.body?.prompt || 'Summarize the support-bot architecture in one sentence.').trim();
-  const completion = `[Local gateway preview · ${model.spec.provider}/${model.spec.modelName}] Gateway validated prompt (${prompt.length} chars) under alias "${model.metadata.alias}" with local token accounting.`;
-  const promptTokens = estimateTokens(prompt);
-  const completionTokens = estimateTokens(completion);
+  const projectRules = store.listGuardrailRules(req.params.name);
+  const inputGuard = evaluateGuardrails({ rules: projectRules, phase: 'input', text: prompt });
+  if (inputGuard.blocked) {
+    recordTrace({
+      store,
+      projectName: req.params.name,
+      kind: 'model',
+      name: model.metadata.alias,
+      status: 'blocked',
+      durationMs: 0,
+      actor: req.principal.Email,
+      error: 'Blocked by input guardrail rule',
+    });
+    return sendError(res, 403, 'guardrail_blocked', 'prompt blocked by project guardrail policy', inputGuard.matchedRules);
+  }
+
+  const secretsMap = getProjectSecretsMap(req.params.name);
+  const result = await invokeModelGateway(model, { prompt: inputGuard.text }, secretsMap);
+  const outputGuard = evaluateGuardrails({ rules: projectRules, phase: 'output', text: result.completion });
+  if (outputGuard.blocked) {
+    return sendError(res, 403, 'guardrail_blocked', 'completion blocked by project guardrail policy', outputGuard.matchedRules);
+  }
 
   model.status.requests += 1;
-  model.status.promptTokens += promptTokens;
-  model.status.completionTokens += completionTokens;
+  model.status.promptTokens += result.usage.promptTokens;
+  model.status.completionTokens += result.usage.completionTokens;
+  model.status.phase = result.phase;
+  model.status.lastLatencyMs = result.latencyMs;
+  model.status.lastAccountingMode = result.usage.accountingMode;
+  model.status.message = result.live
+    ? `Live provider responded in ${result.latencyMs}ms`
+    : result.reason || 'Fallback preview active';
   model.status.lastCheckedAt = new Date().toISOString();
   store.saveModel(model);
+
+  const trace = recordTrace({
+    store,
+    projectName: req.params.name,
+    kind: 'model',
+    name: model.metadata.alias,
+    status: result.live ? 'ok' : 'degraded',
+    durationMs: result.latencyMs,
+    actor: req.principal.Email,
+    attributes: {
+      provider: model.spec.provider,
+      modelName: model.spec.modelName,
+      live: result.live,
+      totalTokens: result.usage.totalTokens,
+    },
+  });
 
   recordAudit(req, {
     eventType: 'model.complete',
     resourceType: 'ModelEndpoint',
     resourceId: `${req.params.name}/${req.params.alias}`,
     outcome: 'success',
-    summary: `Tested gateway "${req.params.alias}" (${promptTokens + completionTokens} est. tokens)`,
+    summary: `Tested gateway "${req.params.alias}" (${result.usage.totalTokens} tokens, ${result.usage.accountingMode}, ${result.latencyMs}ms)`,
   });
 
   return res.json({
+    traceId: trace.id,
     alias: model.metadata.alias,
     provider: model.spec.provider,
     modelName: model.spec.modelName,
-    completion,
+    live: result.live,
+    phase: result.phase,
+    latencyMs: result.latencyMs,
+    reason: result.reason || null,
+    completion: outputGuard.text,
+    usage: result.usage,
+  });
+});
+
+app.post('/v1/chat/completions', authenticate, async (req, res) => {
+  const requestedAlias = String(req.body?.model || '').trim();
+  const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  if (!requestedAlias || messages.length === 0) {
+    return sendError(res, 422, 'validation_failed', 'model alias and messages array are required');
+  }
+
+  let projectName = String(req.body?.project || req.get('X-Archon-Project') || '').trim();
+  let model = null;
+  const isOrgAdmin = req.principal.Role === 'owner' || req.principal.Role === 'admin';
+
+  if (projectName) {
+    const project = store.getProject(projectName);
+    if (!project) return sendError(res, 404, 'not_found', 'project not found');
+    if ((project.metadata.organizationId || LOCAL_ORG_ID) !== req.principal.Organization) {
+      return sendError(res, 403, 'forbidden', 'you do not have access to this project');
+    }
+    const role = isOrgAdmin ? req.principal.Role : store.getProjectMembership(projectName, req.principal.UserID)?.role;
+    if (!role || (ROLE_RANK[role] || 0) < ROLE_RANK.developer) {
+      return sendError(res, 403, 'forbidden', 'requires project developer access or higher');
+    }
+    model = store.getModel(projectName, requestedAlias);
+  } else {
+    const accessibleProjects = store.listProjectsByOrg(req.principal.Organization).filter((p) => {
+      if (isOrgAdmin) return true;
+      const membership = store.getProjectMembership(p.metadata.name, req.principal.UserID);
+      return membership && (ROLE_RANK[membership.role] || 0) >= ROLE_RANK.developer;
+    });
+    for (const p of accessibleProjects) {
+      const candidate = store.getModel(p.metadata.name, requestedAlias);
+      if (candidate) {
+        projectName = p.metadata.name;
+        model = candidate;
+        break;
+      }
+    }
+  }
+
+  if (!model) {
+    return sendError(res, 404, 'not_found', `model alias "${requestedAlias}" not found in accessible projects`);
+  }
+
+  const projectRules = store.listGuardrailRules(projectName);
+  const inputText = messages.map((m) => String(m?.content || '')).join('\n');
+  const inputGuard = evaluateGuardrails({ rules: projectRules, phase: 'input', text: inputText });
+  if (inputGuard.blocked) {
+    return sendError(res, 403, 'guardrail_blocked', 'chat request blocked by project guardrail policy', inputGuard.matchedRules);
+  }
+  const cleanMessages = inputGuard.redacted
+    ? messages.map((m) => ({
+        ...m,
+        content: evaluateGuardrails({ rules: projectRules, phase: 'input', text: String(m?.content || '') }).text,
+      }))
+    : messages;
+
+  const secretsMap = getProjectSecretsMap(projectName);
+  const result = await invokeModelGateway(
+    model,
+    { messages: cleanMessages, maxTokens: req.body?.max_tokens, temperature: req.body?.temperature },
+    secretsMap,
+  );
+  const outputGuard = evaluateGuardrails({ rules: projectRules, phase: 'output', text: result.completion });
+  if (outputGuard.blocked) {
+    return sendError(res, 403, 'guardrail_blocked', 'chat completion blocked by project guardrail policy', outputGuard.matchedRules);
+  }
+
+  model.status.requests += 1;
+  model.status.promptTokens += result.usage.promptTokens;
+  model.status.completionTokens += result.usage.completionTokens;
+  model.status.phase = result.phase;
+  model.status.lastLatencyMs = result.latencyMs;
+  model.status.lastAccountingMode = result.usage.accountingMode;
+  model.status.lastCheckedAt = new Date().toISOString();
+  store.saveModel(model);
+
+  const trace = recordTrace({
+    store,
+    projectName,
+    kind: 'model',
+    name: requestedAlias,
+    status: result.live ? 'ok' : 'degraded',
+    durationMs: result.latencyMs,
+    actor: req.principal.Email,
+    attributes: { provider: model.spec.provider, modelName: model.spec.modelName, totalTokens: result.usage.totalTokens },
+  });
+
+  recordAudit(req, {
+    eventType: 'model.chat_completion',
+    resourceType: 'ModelEndpoint',
+    resourceId: `${projectName}/${requestedAlias}`,
+    outcome: 'success',
+    summary: `Gateway completion on "${requestedAlias}" (${result.usage.totalTokens} tokens, ${result.usage.accountingMode})`,
+  });
+
+  return res.json({
+    id: `chatcmpl_${crypto.randomBytes(12).toString('hex')}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: requestedAlias,
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content: outputGuard.text },
+        finish_reason: 'stop',
+      },
+    ],
     usage: {
-      promptTokens,
-      completionTokens,
-      totalTokens: promptTokens + completionTokens,
-      accountingMode: 'deterministic-estimate',
+      prompt_tokens: result.usage.promptTokens,
+      completion_tokens: result.usage.completionTokens,
+      total_tokens: result.usage.totalTokens,
+    },
+    archon: {
+      traceId: trace.id,
+      project: projectName,
+      provider: model.spec.provider,
+      upstreamModel: model.spec.modelName,
+      live: result.live,
+      latencyMs: result.latencyMs,
+      accountingMode: result.usage.accountingMode,
     },
   });
 });
 
-// Encrypted Project Secrets Vault
-app.get('/v1/projects/:name/secrets', authenticate, (req, res) => {
-  if (!store.getProject(req.params.name)) {
-    return sendError(res, 404, 'not_found', 'project not found');
+// 4.1 Knowledge & RAG Pipelines
+app.get('/v1/projects/:name/knowledge', authenticate, authorizeProject('viewer'), (req, res) => {
+  return res.json({
+    pipelines: store.listKnowledgePipelines(req.params.name),
+    jobs: store.listIngestionJobs(req.params.name),
+  });
+});
+
+app.post('/v1/projects/:name/knowledge', authenticate, authorizeProject('developer'), (req, res) => {
+  const projectName = req.params.name;
+  const name = String(req.body?.metadata?.name || req.body?.name || '').trim();
+  const sourceBucket = String(req.body?.spec?.sourceBucket || req.body?.sourceBucket || '').trim();
+  const sourcePrefix = String(req.body?.spec?.sourcePrefix || req.body?.sourcePrefix || '').trim();
+  const targetDatabase = String(req.body?.spec?.targetDatabase || req.body?.targetDatabase || '').trim();
+  const modelAlias = String(req.body?.spec?.modelAlias || req.body?.modelAlias || '').trim();
+  const chunkSizeWords = Math.min(1000, Math.max(15, Number(req.body?.spec?.chunkSizeWords || req.body?.chunkSizeWords) || 120));
+  const overlapWords = Math.min(250, Math.max(0, Number(req.body?.spec?.overlapWords ?? req.body?.overlapWords) || 24));
+
+  const fields = [];
+  if (!NAME_PATTERN.test(name)) fields.push({ field: 'name', message: 'must be a lowercase DNS-compatible name' });
+  if (!targetDatabase || !store.getDatabase(projectName, targetDatabase)) {
+    fields.push({ field: 'targetDatabase', message: 'must reference an existing DatabaseInstance in this project' });
   }
+  if (sourceBucket && !store.getBucket(projectName, sourceBucket)) {
+    fields.push({ field: 'sourceBucket', message: 'must reference an existing StorageBucket in this project' });
+  }
+  if (fields.length > 0) {
+    return sendError(res, 422, 'validation_failed', 'request validation failed', fields);
+  }
+  if (store.getKnowledgePipeline(projectName, name)) {
+    return sendError(res, 409, 'resource_version_conflict', `knowledge pipeline ${name} already exists`);
+  }
+
+  const now = new Date().toISOString();
+  const pipeline = {
+    apiVersion: API_VERSION,
+    kind: 'KnowledgePipeline',
+    metadata: { uid: crypto.randomUUID(), name, project: projectName, generation: 1 },
+    spec: {
+      sourceBucket,
+      sourcePrefix,
+      targetDatabase,
+      modelAlias,
+      chunkSizeWords,
+      overlapWords,
+    },
+    status: {
+      phase: 'Ready',
+      documentsIndexed: 0,
+      chunksIndexed: 0,
+      lastRunAt: null,
+      message: 'Pipeline configured — run ingestion to chunk and embed bucket documents',
+    },
+  };
+  store.saveKnowledgePipeline(pipeline);
+
+  recordOperation(req, {
+    action: `create KnowledgePipeline/${name}`,
+    resourceKind: 'KnowledgePipeline',
+    resourceName: name,
+    project: projectName,
+    status: 'Ready',
+    message: `Linked ${sourceBucket || 'inline'} -> ${targetDatabase}`,
+  });
+  recordAudit(req, {
+    eventType: 'knowledge.create',
+    resourceType: 'KnowledgePipeline',
+    resourceId: `${projectName}/${name}`,
+    outcome: 'success',
+    summary: `Created RAG pipeline "${name}" targeting "${targetDatabase}"`,
+  });
+
+  return res.status(201).json(pipeline);
+});
+
+app.delete('/v1/projects/:name/knowledge/:pipelineName', authenticate, authorizeProject('operator'), (req, res) => {
+  if (!store.deleteKnowledgePipeline(req.params.name, req.params.pipelineName)) {
+    return sendError(res, 404, 'not_found', 'knowledge pipeline not found');
+  }
+  recordAudit(req, {
+    eventType: 'knowledge.delete',
+    resourceType: 'KnowledgePipeline',
+    resourceId: `${req.params.name}/${req.params.pipelineName}`,
+    outcome: 'success',
+    summary: `Deleted RAG pipeline "${req.params.pipelineName}"`,
+  });
+  return res.status(204).end();
+});
+
+app.post('/v1/projects/:name/knowledge/:pipelineName/ingest', authenticate, authorizeProject('developer'), async (req, res) => {
+  const projectName = req.params.name;
+  const pipeline = store.getKnowledgePipeline(projectName, req.params.pipelineName);
+  if (!pipeline) return sendError(res, 404, 'not_found', 'knowledge pipeline not found');
+  const db = store.getDatabase(projectName, pipeline.spec?.targetDatabase);
+  if (!db) return sendError(res, 404, 'not_found', 'target vector database not found');
+
+  const secretsMap = getProjectSecretsMap(projectName);
+  const adHocDocument = req.body?.text ? { docKey: req.body?.docKey || 'inline-doc.txt', text: req.body.text } : null;
+  const job = await runIngestionPipeline({
+    projectName,
+    pipeline,
+    store,
+    objectStore,
+    db,
+    secrets: secretsMap,
+    adHocDocument,
+  });
+
+  pipeline.status.phase = 'Ready';
+  pipeline.status.documentsIndexed = (pipeline.status.documentsIndexed || 0) + job.documentsProcessed;
+  pipeline.status.chunksIndexed = (pipeline.status.chunksIndexed || 0) + job.chunksIndexed;
+  pipeline.status.lastRunAt = job.createdAt;
+  pipeline.status.message = `Last run indexed ${job.chunksIndexed} chunk(s) from ${job.documentsProcessed} document(s)`;
+  store.saveKnowledgePipeline(pipeline);
+
+  const trace = recordTrace({
+    store,
+    projectName,
+    kind: 'rag',
+    name: pipeline.metadata.name,
+    status: 'ok',
+    durationMs: job.durationMs,
+    actor: req.principal.Email,
+    attributes: { documentsProcessed: job.documentsProcessed, chunksIndexed: job.chunksIndexed, database: db.metadata.name },
+  });
+
+  recordOperation(req, {
+    action: `ingest KnowledgePipeline/${pipeline.metadata.name}`,
+    resourceKind: 'KnowledgePipeline',
+    resourceName: pipeline.metadata.name,
+    project: projectName,
+    status: 'Ready',
+    message: `Indexed ${job.chunksIndexed} chunks (${job.documentsProcessed} docs)`,
+  });
+  recordAudit(req, {
+    eventType: 'knowledge.ingest',
+    resourceType: 'KnowledgePipeline',
+    resourceId: `${projectName}/${pipeline.metadata.name}`,
+    outcome: 'success',
+    summary: `Ingested ${job.documentsProcessed} document(s) into ${job.chunksIndexed} chunks`,
+  });
+
+  return res.json({ pipeline, job, traceId: trace.id });
+});
+
+app.post('/v1/projects/:name/knowledge/:pipelineName/retrieve', authenticate, authorizeProject('viewer'), async (req, res) => {
+  const projectName = req.params.name;
+  const pipeline = store.getKnowledgePipeline(projectName, req.params.pipelineName);
+  if (!pipeline) return sendError(res, 404, 'not_found', 'knowledge pipeline not found');
+  const query = String(req.body?.query || '').trim();
+  if (!query) return sendError(res, 422, 'validation_failed', 'query is required');
+
+  const secretsMap = getProjectSecretsMap(projectName);
+  const result = await retrieveKnowledge({
+    projectName,
+    pipeline,
+    query,
+    topK: Number(req.body?.topK) || 5,
+    store,
+    secrets: secretsMap,
+  });
+
+  let groundedAnswer = null;
+  if (req.body?.generateAnswer && pipeline.spec?.modelAlias) {
+    const model = store.getModel(projectName, pipeline.spec.modelAlias);
+    if (model) {
+      const contextText = result.hits.map((h, i) => `[${i + 1}] (${h.id}) ${h.text}`).join('\n');
+      const prompt = `Answer using the retrieved context below:\n\n${contextText}\n\nQuestion: ${query}`;
+      const gw = await invokeModelGateway(model, { prompt }, secretsMap);
+      groundedAnswer = { modelAlias: model.metadata.alias, live: gw.live, text: gw.completion };
+    }
+  }
+
+  const trace = recordTrace({
+    store,
+    projectName,
+    kind: 'rag',
+    name: `${pipeline.metadata.name}.retrieve`,
+    status: 'ok',
+    durationMs: result.durationMs,
+    actor: req.principal.Email,
+    attributes: { query, hits: result.hits.length, adapter: result.adapter },
+  });
+
+  return res.json({ ...result, groundedAnswer, traceId: trace.id });
+});
+
+// 4.2 Tools & MCP Server Hosting
+app.get('/v1/projects/:name/tools', authenticate, authorizeProject('viewer'), (req, res) => {
+  const items = store.listProjectTools(req.params.name);
+  return res.json({
+    items,
+    tools: items.filter((t) => t.kind === 'Tool'),
+    mcpServers: items.filter((t) => t.kind === 'MCPServer'),
+  });
+});
+
+app.post('/v1/projects/:name/tools', authenticate, authorizeProject('developer'), (req, res) => {
+  const projectName = req.params.name;
+  const kind = req.body?.kind === 'MCPServer' ? 'MCPServer' : 'Tool';
+  const name = String(req.body?.metadata?.name || req.body?.name || '').trim();
+  const transport = String(req.body?.spec?.transport || req.body?.transport || (kind === 'MCPServer' ? 'http-jsonrpc' : 'builtin')).trim();
+  const endpointUrl = String(req.body?.spec?.endpointUrl || req.body?.endpointUrl || '').trim();
+  const authSecret = String(req.body?.spec?.authSecret || req.body?.authSecret || '').trim().toUpperCase();
+  const builtinAction = String(req.body?.spec?.builtinAction || req.body?.builtinAction || 'vector-search').trim();
+  const httpMethod = String(req.body?.spec?.httpMethod || req.body?.httpMethod || 'POST').toUpperCase();
+  const description = String(req.body?.spec?.description || req.body?.description || '').trim();
+  const requiresApproval = Boolean(req.body?.spec?.requiresApproval ?? req.body?.requiresApproval);
+  const rawAllow = req.body?.spec?.egressAllowlist ?? req.body?.egressAllowlist ?? [];
+  const egressAllowlist = Array.isArray(rawAllow)
+    ? rawAllow.map((s) => String(s || '').trim()).filter(Boolean)
+    : String(rawAllow || '').split(',').map((s) => s.trim()).filter(Boolean);
+
+  const fields = [];
+  if (!NAME_PATTERN.test(name)) fields.push({ field: 'name', message: 'must be a lowercase DNS-compatible name' });
+  if (!['builtin', 'http', 'http-jsonrpc', 'sse'].includes(transport)) {
+    fields.push({ field: 'transport', message: 'must be builtin, http, http-jsonrpc, or sse' });
+  }
+  if (transport !== 'builtin') {
+    if (!endpointUrl || isBlockedMetadataUrl(endpointUrl)) {
+      fields.push({ field: 'endpointUrl', message: 'valid non-metadata http:// or https:// endpointUrl is required' });
+    } else {
+      try {
+        validateToolEgress(endpointUrl, egressAllowlist);
+      } catch (err) {
+        fields.push({ field: 'endpointUrl', message: err.message });
+      }
+    }
+  }
+  if (authSecret && !SECRET_NAME_PATTERN.test(authSecret)) {
+    fields.push({ field: 'authSecret', message: 'authSecret must be UPPER_SNAKE_CASE' });
+  }
+  if (fields.length > 0) return sendError(res, 422, 'validation_failed', 'request validation failed', fields);
+  if (store.getProjectTool(projectName, name)) {
+    return sendError(res, 409, 'resource_version_conflict', `tool/MCP server ${name} already exists`);
+  }
+
+  const now = new Date().toISOString();
+  const tool = {
+    apiVersion: API_VERSION,
+    kind,
+    metadata: { uid: crypto.randomUUID(), name, project: projectName, generation: 1 },
+    spec: {
+      transport,
+      description,
+      ...(transport === 'builtin' ? { builtinAction } : { endpointUrl, httpMethod }),
+      ...(authSecret ? { authSecret } : {}),
+      egressAllowlist,
+      requiresApproval,
+    },
+    status: {
+      phase: 'Ready',
+      discoveredTools: transport === 'builtin' ? [name] : [],
+      invocations: 0,
+      lastLatencyMs: null,
+      message: `${kind} registered (${transport})`,
+      lastCheckedAt: now,
+    },
+  };
+  store.saveProjectTool(tool);
+
+  recordOperation(req, {
+    action: `register ${kind}/${name}`,
+    resourceKind: kind,
+    resourceName: name,
+    project: projectName,
+    status: 'Ready',
+    message: `Registered ${transport}${egressAllowlist.length ? ` (egress: ${egressAllowlist.join(', ')})` : ''}`,
+  });
+  recordAudit(req, {
+    eventType: 'tool.create',
+    resourceType: kind,
+    resourceId: `${projectName}/${name}`,
+    outcome: 'success',
+    summary: `Registered ${kind} "${name}" (${transport})`,
+  });
+
+  return res.status(201).json(tool);
+});
+
+app.delete('/v1/projects/:name/tools/:toolName', authenticate, authorizeProject('operator'), (req, res) => {
+  if (!store.deleteProjectTool(req.params.name, req.params.toolName)) {
+    return sendError(res, 404, 'not_found', 'tool or MCP server not found');
+  }
+  recordAudit(req, {
+    eventType: 'tool.delete',
+    resourceType: 'Tool',
+    resourceId: `${req.params.name}/${req.params.toolName}`,
+    outcome: 'success',
+    summary: `Deleted tool/MCP server "${req.params.toolName}"`,
+  });
+  return res.status(204).end();
+});
+
+app.post('/v1/projects/:name/tools/:toolName/health', authenticate, authorizeProject('viewer'), async (req, res) => {
+  const tool = store.getProjectTool(req.params.name, req.params.toolName);
+  if (!tool) return sendError(res, 404, 'not_found', 'tool or MCP server not found');
+  const secrets = getProjectSecretsMap(req.params.name);
+  const health = await checkToolOrMcpHealth(tool, secrets);
+  tool.status.phase = health.phase;
+  tool.status.discoveredTools = health.discoveredTools;
+  tool.status.lastLatencyMs = health.latencyMs;
+  tool.status.message = health.message;
+  tool.status.lastCheckedAt = health.checkedAt;
+  store.saveProjectTool(tool);
+  return res.json({ tool, health });
+});
+
+app.post('/v1/projects/:name/tools/:toolName/invoke', authenticate, authorizeProject('developer'), async (req, res) => {
+  const projectName = req.params.name;
+  const toolName = req.params.toolName;
+  const tool = store.getProjectTool(projectName, toolName);
+  if (!tool) return sendError(res, 404, 'not_found', 'tool or MCP server not found');
+
+  const argumentsObj = req.body?.arguments ?? {};
+  const toolCallName = String(req.body?.toolCallName || '');
+  const projectRules = store.listGuardrailRules(projectName);
+  const toolGuard = evaluateGuardrails({
+    rules: projectRules,
+    phase: 'tool_call',
+    text: JSON.stringify(argumentsObj),
+    toolName,
+  });
+
+  if (toolGuard.blocked) {
+    return sendError(res, 403, 'guardrail_blocked', `tool "${toolName}" blocked by guardrail policy`, toolGuard.matchedRules);
+  }
+
+  if (tool.spec?.requiresApproval || toolGuard.requiresApproval) {
+    const check = verifyAndConsumeApproval({
+      store,
+      project: projectName,
+      approvalId: req.body?.approvalId,
+      action: 'tool.invoke',
+      resourceType: tool.kind,
+      resourceName: toolName,
+      payload: argumentsObj,
+      actorEmail: req.principal.Email,
+    });
+    if (!check.approved) {
+      const pending = createPendingApproval({
+        store,
+        project: projectName,
+        action: 'tool.invoke',
+        resourceType: tool.kind,
+        resourceName: toolName,
+        payload: argumentsObj,
+        requestedBy: req.principal.Email,
+        reason: tool.spec?.requiresApproval ? 'Tool policy requires human approval before execution' : 'Guardrail rule requires human approval',
+      });
+      return res.status(428).json({
+        error: 'human_approval_required',
+        code: check.reason,
+        message: 'Human approval is required before executing this tool',
+        approval: pending,
+      });
+    }
+  }
+
+  const secrets = getProjectSecretsMap(projectName);
+  try {
+    const result = await invokeToolOrMcp({
+      tool,
+      argumentsObj,
+      toolCallName,
+      secrets,
+      projectName,
+      store,
+      searchVectorDatabase,
+    });
+
+    tool.status.invocations = (tool.status.invocations || 0) + 1;
+    tool.status.lastLatencyMs = result.durationMs;
+    tool.status.phase = 'Ready';
+    store.saveProjectTool(tool);
+
+    const trace = recordTrace({
+      store,
+      projectName,
+      kind: 'tool',
+      name: toolName,
+      status: 'ok',
+      durationMs: result.durationMs,
+      actor: req.principal.Email,
+      attributes: { kind: tool.kind, transport: tool.spec?.transport },
+    });
+
+    recordAudit(req, {
+      eventType: 'tool.invoke',
+      resourceType: tool.kind,
+      resourceId: `${projectName}/${toolName}`,
+      outcome: 'success',
+      summary: `Executed ${tool.kind} "${toolName}" in ${result.durationMs}ms`,
+    });
+
+    return res.json({
+      tool: toolName,
+      kind: tool.kind,
+      durationMs: result.durationMs,
+      output: result.output,
+      traceId: trace.id,
+    });
+  } catch (err) {
+    recordTrace({
+      store,
+      projectName,
+      kind: 'tool',
+      name: toolName,
+      status: 'error',
+      durationMs: 0,
+      actor: req.principal.Email,
+      error: err.message,
+    });
+    return sendError(res, err.code === 'egress_denied' ? 403 : 502, err.code || 'tool_execution_failed', err.message);
+  }
+});
+
+// 4.3 Guardrails & Human Approvals
+app.get('/v1/projects/:name/guardrails', authenticate, authorizeProject('viewer'), (req, res) => {
+  return res.json({
+    rules: store.listGuardrailRules(req.params.name),
+    approvals: store.listApprovalRequests(req.params.name),
+  });
+});
+
+app.post('/v1/projects/:name/guardrails', authenticate, authorizeProject('operator'), (req, res) => {
+  const projectName = req.params.name;
+  const name = String(req.body?.metadata?.name || req.body?.name || '').trim();
+  const phase = String(req.body?.spec?.phase || req.body?.phase || 'input').trim();
+  const matchType = String(req.body?.spec?.matchType || req.body?.matchType || 'keywords').trim();
+  const action = String(req.body?.spec?.action || req.body?.action || 'block').trim();
+  const pattern = String(req.body?.spec?.pattern || req.body?.pattern || '').trim();
+  const maxLength = Number(req.body?.spec?.maxLength || req.body?.maxLength) || 4000;
+  const enabled = req.body?.spec?.enabled !== undefined ? Boolean(req.body.spec.enabled) : req.body?.enabled !== false;
+
+  const fields = [];
+  if (!NAME_PATTERN.test(name)) fields.push({ field: 'name', message: 'must be a lowercase DNS-compatible name' });
+  if (!['input', 'output', 'both', 'tool_call'].includes(phase)) fields.push({ field: 'phase', message: 'must be input, output, both, or tool_call' });
+  if (!['keywords', 'regex', 'pii', 'max_length', 'tool_name'].includes(matchType)) {
+    fields.push({ field: 'matchType', message: 'must be keywords, regex, pii, max_length, or tool_name' });
+  }
+  if (!['block', 'redact', 'require_approval'].includes(action)) {
+    fields.push({ field: 'action', message: 'must be block, redact, or require_approval' });
+  }
+  if (fields.length > 0) return sendError(res, 422, 'validation_failed', 'request validation failed', fields);
+
+  const existing = store.getGuardrailRule(projectName, name);
+  const rule = {
+    apiVersion: API_VERSION,
+    kind: 'GuardrailRule',
+    metadata: {
+      uid: existing?.metadata?.uid || crypto.randomUUID(),
+      name,
+      project: projectName,
+      generation: (existing?.metadata?.generation || 0) + 1,
+    },
+    spec: {
+      enabled,
+      phase,
+      matchType,
+      action,
+      pattern,
+      maxLength,
+    },
+    status: {
+      phase: enabled ? 'Ready' : 'Paused',
+      updatedAt: new Date().toISOString(),
+    },
+  };
+  store.saveGuardrailRule(rule);
+
+  recordAudit(req, {
+    eventType: 'guardrail.upsert',
+    resourceType: 'GuardrailRule',
+    resourceId: `${projectName}/${name}`,
+    outcome: 'success',
+    summary: `Saved guardrail "${name}" (${phase}/${matchType} -> ${action})`,
+  });
+
+  return res.status(existing ? 200 : 201).json(rule);
+});
+
+app.delete('/v1/projects/:name/guardrails/:ruleName', authenticate, authorizeProject('operator'), (req, res) => {
+  if (!store.deleteGuardrailRule(req.params.name, req.params.ruleName)) {
+    return sendError(res, 404, 'not_found', 'guardrail rule not found');
+  }
+  recordAudit(req, {
+    eventType: 'guardrail.delete',
+    resourceType: 'GuardrailRule',
+    resourceId: `${req.params.name}/${req.params.ruleName}`,
+    outcome: 'success',
+    summary: `Deleted guardrail rule "${req.params.ruleName}"`,
+  });
+  return res.status(204).end();
+});
+
+app.post('/v1/projects/:name/guardrails/evaluate', authenticate, authorizeProject('developer'), (req, res) => {
+  const rules = store.listGuardrailRules(req.params.name);
+  const result = evaluateGuardrails({
+    rules,
+    phase: String(req.body?.phase || 'input'),
+    text: String(req.body?.text || ''),
+    toolName: String(req.body?.toolName || ''),
+  });
+  return res.json(result);
+});
+
+app.get('/v1/projects/:name/approvals', authenticate, authorizeProject('viewer'), (req, res) => {
+  return res.json({ items: store.listApprovalRequests(req.params.name) });
+});
+
+app.post('/v1/projects/:name/approvals/:id/decide', authenticate, authorizeProject('operator'), (req, res) => {
+  const projectName = req.params.name;
+  const approval = store.getApprovalRequest(projectName, req.params.id);
+  if (!approval) return sendError(res, 404, 'not_found', 'approval request not found');
+  if (approval.status !== 'Pending') {
+    return sendError(res, 409, 'invalid_state', `approval is already ${approval.status}`);
+  }
+  if (new Date(approval.expiresAt).getTime() <= Date.now()) {
+    approval.status = 'Expired';
+    approval.updatedAt = new Date().toISOString();
+    store.saveApprovalRequest(approval);
+    return sendError(res, 410, 'approval_expired', 'approval request has expired');
+  }
+
+  const decision = String(req.body?.decision || '').toLowerCase();
+  if (!['approve', 'reject'].includes(decision)) {
+    return sendError(res, 422, 'validation_failed', 'decision must be approve or reject');
+  }
+
+  const now = new Date().toISOString();
+  approval.status = decision === 'approve' ? 'Approved' : 'Rejected';
+  approval.decidedBy = req.principal.Email;
+  approval.decisionNote = String(req.body?.note || '').trim();
+  approval.updatedAt = now;
+  store.saveApprovalRequest(approval);
+
+  recordOperation(req, {
+    action: `${decision} Approval/${approval.id}`,
+    resourceKind: 'ApprovalRequest',
+    resourceName: approval.id,
+    project: projectName,
+    status: 'Ready',
+    message: `${approval.status} ${approval.action} on ${approval.resourceName}`,
+  });
+  recordAudit(req, {
+    eventType: `approval.${decision}`,
+    resourceType: 'ApprovalRequest',
+    resourceId: `${projectName}/${approval.id}`,
+    outcome: 'success',
+    summary: `${approval.status} ${approval.action} (${approval.resourceName})`,
+  });
+
+  return res.json(approval);
+});
+
+// 4.4 Tracing & Evaluation Suites
+app.get('/v1/projects/:name/traces', authenticate, authorizeProject('viewer'), (req, res) => {
+  return res.json({
+    traces: store.listTraces(req.params.name),
+    evaluations: store.listEvaluationRuns(req.params.name),
+  });
+});
+
+app.post('/v1/projects/:name/traces', authenticate, authorizeProject('developer'), (req, res) => {
+  const projectName = req.params.name;
+  const name = String(req.body?.name || '').trim();
+  if (!name) return sendError(res, 422, 'validation_failed', 'trace name is required');
+  const trace = recordTrace({
+    store,
+    projectName,
+    kind: String(req.body?.kind || 'manual'),
+    name,
+    status: String(req.body?.status || 'ok'),
+    durationMs: Number(req.body?.durationMs) || 0,
+    actor: req.principal.Email,
+    attributes: req.body?.attributes || {},
+    spans: Array.isArray(req.body?.spans) ? req.body.spans : [],
+    error: req.body?.error || null,
+  });
+  return res.status(201).json(trace);
+});
+
+app.post('/v1/projects/:name/evaluations', authenticate, authorizeProject('developer'), async (req, res) => {
+  const projectName = req.params.name;
+  const suiteName = String(req.body?.name || '').trim() || `eval-${Date.now()}`;
+  const targetKind = String(req.body?.targetKind || 'pipeline').trim();
+  const targetName = String(req.body?.targetName || '').trim();
+  const cases = Array.isArray(req.body?.cases) ? req.body.cases : [];
+
+  if (!targetName || cases.length === 0) {
+    return sendError(res, 422, 'validation_failed', 'targetName and non-empty cases array are required');
+  }
+  if (!['pipeline', 'model', 'function'].includes(targetKind)) {
+    return sendError(res, 422, 'validation_failed', 'targetKind must be pipeline, model, or function');
+  }
+
+  const secretsMap = getProjectSecretsMap(projectName);
+
+  const run = await runEvaluationSuite({
+    projectName,
+    suiteName,
+    targetKind,
+    targetName,
+    cases,
+    store,
+    actor: req.principal.Email,
+    evaluateCaseFn: async ({ input }) => {
+      if (targetKind === 'pipeline') {
+        const pipeline = store.getKnowledgePipeline(projectName, targetName);
+        if (!pipeline) throw new Error(`KnowledgePipeline "${targetName}" not found`);
+        const retrieved = await retrieveKnowledge({ projectName, pipeline, query: input, topK: 3, store, secrets: secretsMap });
+        return retrieved.hits.map((h) => h.text).join('\n');
+      }
+      if (targetKind === 'model') {
+        const model = store.getModel(projectName, targetName);
+        if (!model) throw new Error(`ModelEndpoint "${targetName}" not found`);
+        const gw = await invokeModelGateway(model, { prompt: input }, secretsMap);
+        return gw.completion;
+      }
+      const fn = store.getFunction(projectName, targetName);
+      if (!fn) throw new Error(`AgentFunction "${targetName}" not found`);
+      const allowedSecrets = {};
+      for (const s of fn.spec?.bindings?.secrets || []) {
+        if (secretsMap[s] !== undefined) allowedSecrets[s] = secretsMap[s];
+      }
+      const out = await runAgentFunction({
+        fn,
+        payload: { query: input },
+        contextData: { functionName: targetName, project: projectName, retrievedContext: [] },
+        secretEnv: allowedSecrets,
+        requestId: req.requestId,
+      });
+      if (out.status !== 'succeeded') throw new Error(out.error || out.status);
+      return typeof out.output === 'string' ? out.output : JSON.stringify(out.output);
+    },
+  });
+
+  recordOperation(req, {
+    action: `evaluate ${targetKind}/${targetName}`,
+    resourceKind: 'EvaluationRun',
+    resourceName: run.name,
+    project: projectName,
+    status: run.status === 'Passed' ? 'Ready' : 'Pending',
+    message: `${run.passedCases}/${run.totalCases} passed (${run.passRate}%)`,
+  });
+  recordAudit(req, {
+    eventType: 'evaluation.run',
+    resourceType: 'EvaluationRun',
+    resourceId: `${projectName}/${run.id}`,
+    outcome: 'success',
+    summary: `Evaluation "${run.name}" on ${targetKind}/${targetName}: ${run.passRate}% pass rate`,
+  });
+
+  return res.status(201).json(run);
+});
+
+// Encrypted Project Secrets Vault
+app.get('/v1/projects/:name/secrets', authenticate, authorizeProject('developer'), (req, res) => {
   return res.json({
     vaultMode: getVaultMode(),
     items: store.listSecrets(req.params.name),
   });
 });
 
-app.post('/v1/projects/:name/secrets', authenticate, requireRole('developer'), (req, res) => {
+app.post('/v1/projects/:name/secrets', authenticate, authorizeProject('developer'), (req, res) => {
   const projectName = req.params.name;
-  if (!store.getProject(projectName)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
   const name = String(req.body?.name || '').trim();
   const value = String(req.body?.value || '');
   const description = String(req.body?.description || '').trim();
@@ -2017,7 +3527,7 @@ app.post('/v1/projects/:name/secrets', authenticate, requireRole('developer'), (
   });
 });
 
-app.delete('/v1/projects/:name/secrets/:secretName', authenticate, requireRole('operator'), (req, res) => {
+app.delete('/v1/projects/:name/secrets/:secretName', authenticate, authorizeProject('operator'), (req, res) => {
   if (!store.deleteSecret(req.params.name, req.params.secretName)) {
     return sendError(res, 404, 'not_found', 'secret not found');
   }
@@ -2040,17 +3550,11 @@ app.delete('/v1/projects/:name/secrets/:secretName', authenticate, requireRole('
 });
 
 // Resource Allocations
-app.get('/v1/projects/:name/allocations', authenticate, (req, res) => {
-  if (!store.getProject(req.params.name)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
+app.get('/v1/projects/:name/allocations', authenticate, authorizeProject('viewer'), (req, res) => {
   return res.json({ items: store.listAllocations(req.params.name) });
 });
 
-app.patch('/v1/projects/:name/allocations/:resource', authenticate, requireRole('developer'), (req, res) => {
-  if (!store.getProject(req.params.name)) {
-    return sendError(res, 404, 'not_found', 'project not found');
-  }
+app.patch('/v1/projects/:name/allocations/:resource', authenticate, authorizeProject('developer'), (req, res) => {
   const existing = store.getAllocation(req.params.name, req.params.resource);
   if (!existing) {
     return sendError(res, 404, 'not_found', 'resource allocation not found');
@@ -2095,7 +3599,7 @@ app.patch('/v1/projects/:name/allocations/:resource', authenticate, requireRole(
 app.get('/v1/operations', authenticate, (req, res) => {
   const project = String(req.query.project || '');
   const status = String(req.query.status || '').toLowerCase();
-  let items = store.listOperations();
+  let items = store.listOperations(req.principal.Organization);
   if (project) items = items.filter((op) => op.project === project);
   if (status) items = items.filter((op) => op.status.toLowerCase() === status);
   return res.json({ items });
@@ -2105,7 +3609,7 @@ app.get('/v1/audit', authenticate, (req, res) => {
   const outcome = String(req.query.outcome || '').toLowerCase();
   const eventType = String(req.query.eventType || '').toLowerCase();
   const q = String(req.query.q || '').toLowerCase();
-  let items = store.listAuditEvents();
+  let items = store.listAuditEvents(req.principal.Organization);
   if (outcome) items = items.filter((e) => e.outcome.toLowerCase() === outcome);
   if (eventType) items = items.filter((e) => e.eventType.toLowerCase().includes(eventType));
   if (q) {
@@ -2121,8 +3625,8 @@ app.get('/v1/audit', authenticate, (req, res) => {
 });
 
 // Host & Cluster Status
-app.get('/v1/cluster/status', authenticate, (_req, res) => {
-  const settings = store.getOrgSettings(DEFAULT_ORG_SETTINGS);
+app.get('/v1/cluster/status', authenticate, (req, res) => {
+  const settings = store.getOrgSettings({ ...DEFAULT_ORG_SETTINGS, organizationId: req.principal.Organization });
   const totalMemGb = Math.round((os.totalmem() / 1024 ** 3) * 10) / 10;
   const freeMemGb = Math.round((os.freemem() / 1024 ** 3) * 10) / 10;
   const usedMemGb = Math.max(0, Math.round((totalMemGb - freeMemGb) * 10) / 10);
@@ -2142,6 +3646,8 @@ app.get('/v1/cluster/status', authenticate, (_req, res) => {
       runtime: 'Node.js Express + SQLite (durable)',
       vaultMode: getVaultMode(),
       signingKeyMode: ENV_SIGNING_SECRET ? 'env-configured' : 'ephemeral-local',
+      storageBackend: objectStore.backendName,
+      runtimeCapabilities: detectRuntimeCapabilities(),
     },
     dataPlane: {
       connected: settings.k3sConnected,
@@ -2153,7 +3659,7 @@ app.get('/v1/cluster/status', authenticate, (_req, res) => {
 });
 
 app.post('/v1/cluster/check', authenticate, requireRole('operator'), (req, res) => {
-  const settings = store.getOrgSettings(DEFAULT_ORG_SETTINGS);
+  const settings = store.getOrgSettings({ ...DEFAULT_ORG_SETTINGS, organizationId: req.principal.Organization });
   const totalMemGb = Math.round((os.totalmem() / 1024 ** 3) * 10) / 10;
   const cpuCores = os.cpus().length || 2;
   const endpoint = String(req.body?.endpoint || '').trim();
@@ -2192,12 +3698,12 @@ app.post('/v1/cluster/check', authenticate, requireRole('operator'), (req, res) 
 });
 
 // Settings
-app.get('/v1/settings', authenticate, (_req, res) => {
-  return res.json(store.getOrgSettings(DEFAULT_ORG_SETTINGS));
+app.get('/v1/settings', authenticate, (req, res) => {
+  return res.json(store.getOrgSettings({ ...DEFAULT_ORG_SETTINGS, organizationId: req.principal.Organization }));
 });
 
 app.patch('/v1/settings', authenticate, requireRole('admin'), (req, res) => {
-  const settings = store.getOrgSettings(DEFAULT_ORG_SETTINGS);
+  const settings = store.getOrgSettings({ ...DEFAULT_ORG_SETTINGS, organizationId: req.principal.Organization });
   if (req.body?.organizationName !== undefined) {
     const name = String(req.body.organizationName).trim();
     if (!name) return sendError(res, 422, 'validation_failed', 'organizationName is required');

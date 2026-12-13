@@ -28,8 +28,45 @@ export function bootstrapOwner(payload) {
   return request('/v1/auth/bootstrap', { method: 'POST', body: JSON.stringify(payload) });
 }
 
+export function registerAccount(payload) {
+  return request('/v1/auth/register', { method: 'POST', body: JSON.stringify(payload) });
+}
+
 export function login(email, password) {
   return request('/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+}
+
+export function changePassword(token, currentPassword, newPassword) {
+  return request('/v1/auth/password', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}
+
+export function confirmPasswordReset(token, newPassword) {
+  return request('/v1/auth/password-reset/confirm', {
+    method: 'POST',
+    body: JSON.stringify({ token, newPassword }),
+  });
+}
+
+export function listSessions(token) {
+  return request('/v1/auth/sessions', { headers: authHeaders(token) });
+}
+
+export function revokeSession(token, sessionId) {
+  return request(`/v1/auth/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export function revokeOtherSessions(token) {
+  return request('/v1/auth/sessions/revoke-others', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
 }
 
 export function me(token) {
@@ -68,10 +105,35 @@ export function updateProject(token, name, generation, patch) {
   });
 }
 
-export function deleteProject(token, name, generation) {
+export function deleteProject(token, name, generation, confirmation = {}) {
   return request(`/v1/projects/${encodeURIComponent(name)}`, {
     method: 'DELETE',
-    headers: authHeaders(token, { 'If-Match': `"${generation}"` }),
+    headers: authHeaders(token, {
+      'If-Match': `"${generation}"`,
+      'X-Confirm-Resource': confirmation.confirmName || '',
+      'X-Audit-Reason': confirmation.reason || '',
+    }),
+  });
+}
+
+export function listProjectMembers(token, projectName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/members`, {
+    headers: authHeaders(token),
+  });
+}
+
+export function upsertProjectMember(token, projectName, userId, role) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/members`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify({ userId, role }),
+  });
+}
+
+export function deleteProjectMember(token, projectName, userId) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/members/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
   });
 }
 
@@ -92,6 +154,7 @@ export function createDatabase(token, projectName, db) {
         plan: db.plan,
         replicas: Number(db.replicas) || 1,
         shards: Number(db.shards) || 1,
+        ...(db.endpointUrl ? { endpointUrl: db.endpointUrl.trim() } : {}),
         storage: { size: db.storageSize || '20Gi' },
         network: { exposure: db.exposure || 'private' },
       },
@@ -99,10 +162,14 @@ export function createDatabase(token, projectName, db) {
   });
 }
 
-export function deleteDatabase(token, projectName, dbName, generation) {
+export function deleteDatabase(token, projectName, dbName, generation, confirmation = {}) {
   return request(`/v1/projects/${encodeURIComponent(projectName)}/databases/${encodeURIComponent(dbName)}`, {
     method: 'DELETE',
-    headers: authHeaders(token, { 'If-Match': `"${generation}"` }),
+    headers: authHeaders(token, {
+      'If-Match': `"${generation}"`,
+      'X-Confirm-Resource': confirmation.confirmName || '',
+      'X-Audit-Reason': confirmation.reason || '',
+    }),
   });
 }
 
@@ -137,6 +204,13 @@ export function updateOrganizationMember(token, userId, patch) {
     method: 'PATCH',
     headers: authHeaders(token),
     body: JSON.stringify(patch),
+  });
+}
+
+export function issueMemberResetToken(token, userId) {
+  return request(`/v1/organization/members/${encodeURIComponent(userId)}/reset-token`, {
+    method: 'POST',
+    headers: authHeaders(token),
   });
 }
 
@@ -206,6 +280,21 @@ export function upsertDatabaseRecord(token, projectName, dbName, record) {
   });
 }
 
+export function checkDatabaseHealth(token, projectName, dbName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/databases/${encodeURIComponent(dbName)}/health`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export function searchDatabase(token, projectName, dbName, query, topK = 5) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/databases/${encodeURIComponent(dbName)}/search`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ query, topK }),
+  });
+}
+
 export function deleteDatabaseRecord(token, projectName, dbName, recordId) {
   return request(`/v1/projects/${encodeURIComponent(projectName)}/databases/${encodeURIComponent(dbName)}/records/${encodeURIComponent(recordId)}`, {
     method: 'DELETE',
@@ -234,10 +323,13 @@ export function createBucket(token, projectName, bucket) {
   });
 }
 
-export function deleteBucket(token, projectName, bucketName) {
+export function deleteBucket(token, projectName, bucketName, confirmation = {}) {
   return request(`/v1/projects/${encodeURIComponent(projectName)}/buckets/${encodeURIComponent(bucketName)}`, {
     method: 'DELETE',
-    headers: authHeaders(token),
+    headers: authHeaders(token, {
+      'X-Confirm-Resource': confirmation.confirmName || '',
+      'X-Audit-Reason': confirmation.reason || '',
+    }),
   });
 }
 
@@ -268,6 +360,19 @@ export function createSignedUrl(token, projectName, bucketName, payload) {
     headers: authHeaders(token),
     body: JSON.stringify(payload),
   });
+}
+
+export async function uploadViaSignedUrl(signedUrl, body, contentType = 'text/plain') {
+  const response = await fetch(`${API_BASE}${signedUrl}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType },
+    body,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || data.message || `Signed PUT upload failed (${response.status})`);
+  }
+  return data;
 }
 
 export function listFunctions(token, projectName) {
@@ -346,5 +451,137 @@ export function deleteSecret(token, projectName, secretName) {
   return request(`/v1/projects/${encodeURIComponent(projectName)}/secrets/${encodeURIComponent(secretName)}`, {
     method: 'DELETE',
     headers: authHeaders(token),
+  });
+}
+
+export function listKnowledge(token, projectName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/knowledge`, {
+    headers: authHeaders(token),
+  });
+}
+
+export function createKnowledgePipeline(token, projectName, pipeline) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/knowledge`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(pipeline),
+  });
+}
+
+export function deleteKnowledgePipeline(token, projectName, pipelineName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/knowledge/${encodeURIComponent(pipelineName)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export function ingestKnowledgePipeline(token, projectName, pipelineName, body = {}) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/knowledge/${encodeURIComponent(pipelineName)}/ingest`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(body),
+  });
+}
+
+export function retrieveKnowledgePipeline(token, projectName, pipelineName, payload) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/knowledge/${encodeURIComponent(pipelineName)}/retrieve`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listTools(token, projectName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/tools`, {
+    headers: authHeaders(token),
+  });
+}
+
+export function createTool(token, projectName, tool) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/tools`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(tool),
+  });
+}
+
+export function deleteTool(token, projectName, toolName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/tools/${encodeURIComponent(toolName)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export function checkToolHealth(token, projectName, toolName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/tools/${encodeURIComponent(toolName)}/health`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export function invokeTool(token, projectName, toolName, payload) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/tools/${encodeURIComponent(toolName)}/invoke`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listGuardrails(token, projectName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/guardrails`, {
+    headers: authHeaders(token),
+  });
+}
+
+export function saveGuardrail(token, projectName, rule) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/guardrails`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(rule),
+  });
+}
+
+export function deleteGuardrail(token, projectName, ruleName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/guardrails/${encodeURIComponent(ruleName)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export function evaluateGuardrails(token, projectName, payload) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/guardrails/evaluate`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function decideApproval(token, projectName, approvalId, decision, note = '') {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/approvals/${encodeURIComponent(approvalId)}/decide`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ decision, note }),
+  });
+}
+
+export function listTraces(token, projectName) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/traces`, {
+    headers: authHeaders(token),
+  });
+}
+
+export function createTrace(token, projectName, payload) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/traces`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runEvaluation(token, projectName, payload) {
+  return request(`/v1/projects/${encodeURIComponent(projectName)}/evaluations`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
   });
 }

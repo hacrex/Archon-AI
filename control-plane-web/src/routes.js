@@ -12,7 +12,23 @@ export function overview(state) {
   const recentOps = state.operations.slice(0, 4);
   const selectedName = state.selectedProject || state.projects[0]?.metadata?.name || 'none';
 
+  const onboardingCard =
+    state.projects.length === 0 && !state.onboardingDismissed
+      ? `<section class="onboarding-card">
+          <div class="panel-heading" style="margin-bottom:6px">
+            <div><div class="eyebrow" style="margin-bottom:4px">WORKSPACE ONBOARDING</div><h2>Set up ${esc(state.settings.organizationName)}</h2><p>Your isolated organization is ready. Create your first project to unlock vector databases, storage buckets, and project RBAC.</p></div>
+            <button class="button small" data-action="dismiss-onboarding">Skip</button>
+          </div>
+          <div class="onboarding-steps">
+            <div class="onboarding-step"><small>STEP 1 · ORGANIZATION</small><strong>Confirm workspace defaults</strong><p>${esc(state.settings.defaultEnvironment)} · ${esc(state.settings.defaultRegion)}</p><button class="button small" data-action="edit-org-settings">Edit organization</button></div>
+            <div class="onboarding-step"><small>STEP 2 · FIRST PROJECT</small><strong>Create an AI project</strong><p>Projects isolate databases, storage buckets, secrets, and team permissions.</p><button class="button small primary" data-action="new-project">＋ Create project</button></div>
+            <div class="onboarding-step"><small>STEP 3 · SECURITY</small><strong>Manage sessions &amp; keys</strong><p>Inspect active sign-in sessions, change your password, or generate API keys.</p><a class="button small" href="#/settings">Open Settings</a></div>
+          </div>
+        </section>`
+      : '';
+
   return `${pageHead(`ORGANIZATION / ${state.settings.organizationName.toUpperCase()}`, 'Control plane overview', `Build and operate AI databases, storage buckets, agent functions, and models for ${selectedName}.`, 'new-project')}
+  ${onboardingCard}
   <div class="stat-grid">
     <div class="stat-card"><div class="stat-label">Projects</div><div class="stat-value num">${projectCount}</div><div class="stat-meta good">↑ ${state.projects.length} active ${state.projects.length === 1 ? 'project' : 'projects'}</div></div>
     <div class="stat-card"><div class="stat-label">Databases & Storage</div><div class="stat-value num">${String(state.databases.length + state.buckets.length).padStart(2, '0')}</div><div class="stat-meta good">${state.databases.length} databases · ${state.buckets.length} buckets</div></div>
@@ -257,7 +273,7 @@ export function admin(state) {
                 </select>
               </td>
               <td>${status(member.status)}</td>
-              <td><button class="button small" data-action="toggle-member-status" data-userid="${esc(member.userId)}" data-status="${esc(member.status)}">${member.status === 'active' ? 'Suspend' : 'Restore'}</button></td>
+              <td><div class="row-actions"><button class="button small" data-action="issue-reset-token" data-userid="${esc(member.userId)}" data-email="${esc(member.email)}">Reset token</button><button class="button small" data-action="toggle-member-status" data-userid="${esc(member.userId)}" data-status="${esc(member.status)}">${member.status === 'active' ? 'Suspend' : 'Restore'}</button></div></td>
             </tr>`,
           )
           .join('')}</tbody></table></div>`;
@@ -285,6 +301,11 @@ export function admin(state) {
   ${
     state.latestApiKeyToken
       ? `<div class="key-reveal"><div><strong>New API key created — copy it now (shown once)</strong><code class="mono">${esc(state.latestApiKeyToken)}</code></div><div class="row-actions"><button class="button small primary" data-action="copy-text" data-copy="${esc(state.latestApiKeyToken)}">Copy token</button><button class="button small" data-action="dismiss-key-token">Dismiss</button></div></div>`
+      : ''
+  }
+  ${
+    state.latestResetToken
+      ? `<div class="key-reveal"><div><strong>One-time password reset token for ${esc(state.latestResetToken.email)} (expires ${esc(new Date(state.latestResetToken.expiresAt).toLocaleTimeString())})</strong><code class="mono">${esc(state.latestResetToken.resetToken)}</code></div><div class="row-actions"><button class="button small primary" data-action="copy-text" data-copy="${esc(state.latestResetToken.resetToken)}">Copy reset token</button><button class="button small" data-action="dismiss-reset-token">Dismiss</button></div></div>`
       : ''
   }
   <section class="panel" style="margin-bottom:18px">
@@ -368,6 +389,25 @@ export function settings(state) {
         <button type="button" class="switch ${state.settings.showPreviewCapabilities ? 'on' : ''}" data-action="toggle-preview" role="switch" aria-checked="${state.settings.showPreviewCapabilities ? 'true' : 'false'}" aria-label="Toggle preview capabilities"><span></span></button>
       </div>
     </div>
+  </section>
+  <section class="panel" style="margin-bottom:18px">
+    <div class="panel-heading"><div><h2>Account security &amp; active sessions</h2><p>Change your password or revoke active sign-in sessions across devices.</p></div><div class="row-actions"><button class="button small" data-action="change-password">Change password</button><button class="button small danger" data-action="revoke-other-sessions">Sign out other devices</button></div></div>
+    ${
+      state.sessions.length
+        ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>IP address</th><th>Last active</th><th>Expires</th><th>State</th><th></th></tr></thead><tbody>${state.sessions
+            .map(
+              (s) => `<tr>
+                <td><strong>${esc(s.isCurrent ? 'This browser session' : 'Signed-in client')}</strong><small class="table-sub">${esc((s.userAgent || '').slice(0, 64))}</small></td>
+                <td class="mono muted">${esc(s.ipAddress || 'unknown')}</td>
+                <td class="muted num">${formatTimeAgo(s.lastSeenAt || s.createdAt)}</td>
+                <td class="muted num">${esc(new Date(s.expiresAt).toLocaleDateString())}</td>
+                <td>${s.isCurrent ? '<span class="tag">CURRENT</span>' : status('Active')}</td>
+                <td>${s.isCurrent ? '<span class="muted">Active</span>' : `<button class="button small danger" data-action="revoke-session" data-id="${esc(s.id)}">Revoke</button>`}</td>
+              </tr>`,
+            )
+            .join('')}</tbody></table></div>`
+        : `<div class="empty-state"><h3>No active browser sessions</h3><p>Your active bearer sessions will appear here.</p></div>`
+    }
   </section>
   <section class="panel">
     <div class="panel-heading"><div><h2>Persistence & cryptographic configuration</h2><p>Environment-backed keys keep secrets and signed URLs valid across restarts.</p></div><a class="button small" href="#/secrets">Open Secrets Vault</a></div>

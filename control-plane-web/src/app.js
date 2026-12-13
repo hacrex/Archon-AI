@@ -3,6 +3,7 @@ import * as api from './api.js';
 import { modal, toast, esc } from './components.js';
 import { resources, operations, admin, audit, settings, overview } from './routes.js';
 import { databasesView, storageView, functionsView, modelsView, secretsView } from './services-routes.js';
+import { knowledgeView, toolsView, guardrailsView, tracesView } from './platform-routes.js';
 import { loginScreen, liveProjects } from './live-routes.js';
 
 function toYaml(obj, indent = 0) {
@@ -24,6 +25,31 @@ function toYaml(obj, indent = 0) {
     .join('\n');
 }
 
+const DEFAULT_FUNCTION_CODE = {
+  python: `def handle(event, ctx):
+    payload = event.get("payload", {})
+    query = payload.get("query", "hello")
+    matches = ctx.get("retrievedContext", [])
+    return {
+        "answer": f"Processed '{query}' with {len(matches)} context chunk(s)",
+        "matches": [m.get("id") for m in matches],
+        "modelAlias": ctx.get("modelAlias"),
+    }`,
+  node: `export async function handle(event, ctx) {
+  const query = event?.payload?.query || 'hello';
+  const matches = ctx?.retrievedContext || [];
+  return {
+    answer: \`Processed '\${query}' with \${matches.length} context chunk(s)\`,
+    matches: matches.map((m) => m.id),
+    modelAlias: ctx?.modelAlias || null,
+  };
+}`,
+};
+
+function templateForRuntime(runtime) {
+  return String(runtime || '').startsWith('node') ? DEFAULT_FUNCTION_CODE.node : DEFAULT_FUNCTION_CODE.python;
+}
+
 export function boot() {
   const app = document.querySelector('#app');
   const crumb = document.querySelector('#page-crumb');
@@ -35,6 +61,10 @@ export function boot() {
     functions: () => functionsView(state),
     models: () => modelsView(state),
     secrets: () => secretsView(state),
+    knowledge: () => knowledgeView(state),
+    tools: () => toolsView(state),
+    guardrails: () => guardrailsView(state),
+    traces: () => tracesView(state),
     resources: () => resources(state),
     operations: () => operations(state),
     admin: () => admin(state),
@@ -80,6 +110,16 @@ export function boot() {
     const parts = raw.split('/');
     state.route = parts[0];
     state.subroute = parts.slice(1).join('/');
+    if (
+      state.route === 'projects' &&
+      state.subroute &&
+      state.subroute !== state.selectedProject &&
+      state.projects.some((p) => p.metadata?.name === state.subroute)
+    ) {
+      state.selectedProject = state.subroute;
+      localStorage.setItem('archon_selected_project', state.selectedProject);
+      loadProjectResources(state.selectedProject).then(() => render());
+    }
     app.innerHTML = (pages[state.route] || pages.overview)();
     crumb.textContent =
       state.subroute === 'allocation'
@@ -126,6 +166,8 @@ export function boot() {
   }
 
   async function loadProjectResources(projectName) {
+    state.dbSearchResults = null;
+    state.dbHealthResult = null;
     if (!projectName) {
       state.databases = [];
       state.selectedDatabase = '';
@@ -137,6 +179,16 @@ export function boot() {
       state.models = [];
       state.secrets = [];
       state.allocations = [];
+      state.knowledgePipelines = [];
+      state.ingestionJobs = [];
+      state.lastRagResult = null;
+      state.tools = [];
+      state.lastToolResult = null;
+      state.guardrailRules = [];
+      state.approvals = [];
+      state.lastGuardrailEval = null;
+      state.traces = [];
+      state.evaluations = [];
       state.resources = state.projects.map((p) => ({
         name: p.metadata?.name || 'unnamed',
         type: 'Project',
@@ -145,18 +197,24 @@ export function boot() {
         updatedAt: p.status?.lastReconciledAt,
         route: `#/projects/${p.metadata?.name || ''}`,
       }));
+      state.projectMembers = [];
       return;
     }
     state.databasesLoading = true;
     state.databasesError = '';
     try {
-      const [dbRes, bucketRes, fnRes, modelRes, secretRes, allocRes] = await Promise.all([
+      const [dbRes, bucketRes, fnRes, modelRes, secretRes, allocRes, projMemRes, knowRes, toolsRes, guardRes, traceRes] = await Promise.all([
         api.listDatabases(state.token, projectName),
         api.listBuckets(state.token, projectName),
         api.listFunctions(state.token, projectName),
         api.listModels(state.token, projectName),
         api.listSecrets(state.token, projectName),
         api.listAllocations(state.token, projectName),
+        api.listProjectMembers(state.token, projectName).catch(() => ({ items: [] })),
+        api.listKnowledge(state.token, projectName).catch(() => ({ pipelines: [], jobs: [] })),
+        api.listTools(state.token, projectName).catch(() => ({ items: [] })),
+        api.listGuardrails(state.token, projectName).catch(() => ({ rules: [], approvals: [] })),
+        api.listTraces(state.token, projectName).catch(() => ({ traces: [], evaluations: [] })),
       ]);
       state.databases = dbRes.items || [];
       state.buckets = bucketRes.items || [];
@@ -165,6 +223,14 @@ export function boot() {
       state.secrets = secretRes.items || [];
       state.vaultMode = secretRes.vaultMode || state.vaultMode;
       state.allocations = allocRes.items || [];
+      state.projectMembers = projMemRes.items || [];
+      state.knowledgePipelines = knowRes.pipelines || [];
+      state.ingestionJobs = knowRes.jobs || [];
+      state.tools = toolsRes.items || [];
+      state.guardrailRules = guardRes.rules || [];
+      state.approvals = guardRes.approvals || [];
+      state.traces = traceRes.traces || [];
+      state.evaluations = traceRes.evaluations || [];
 
       if (!state.selectedDatabase || !state.databases.some((d) => d.metadata?.name === state.selectedDatabase)) {
         state.selectedDatabase = state.databases[0]?.metadata?.name || '';
@@ -218,6 +284,30 @@ export function boot() {
           updatedAt: m.status?.lastCheckedAt,
           route: '#/models',
         })),
+        ...state.knowledgePipelines.map((kp) => ({
+          name: kp.metadata?.name || 'unnamed',
+          type: 'KnowledgePipeline',
+          status: kp.status?.phase || 'Ready',
+          detail: `${kp.spec?.sourceBucket || 'inline'} → ${kp.spec?.targetDatabase || ''}`,
+          updatedAt: kp.status?.lastRunAt,
+          route: '#/knowledge',
+        })),
+        ...state.tools.map((t) => ({
+          name: t.metadata?.name || 'unnamed',
+          type: t.kind || 'Tool',
+          status: t.status?.phase || 'Ready',
+          detail: `${t.spec?.transport || 'builtin'}`,
+          updatedAt: t.status?.lastCheckedAt,
+          route: '#/tools',
+        })),
+        ...state.guardrailRules.map((g) => ({
+          name: g.metadata?.name || 'unnamed',
+          type: 'GuardrailRule',
+          status: g.status?.phase || 'Ready',
+          detail: `${g.spec?.phase || 'input'} · ${g.spec?.action || 'block'}`,
+          updatedAt: g.status?.updatedAt,
+          route: '#/guardrails',
+        })),
       ];
     } catch (error) {
       handleUnauthorized(error);
@@ -231,7 +321,7 @@ export function boot() {
   async function loadControlPlaneData() {
     state.projectsLoading = true;
     try {
-      const [projRes, memRes, keyRes, opsRes, auditRes, clusterRes, settingsRes] = await Promise.all([
+      const [projRes, memRes, keyRes, opsRes, auditRes, clusterRes, settingsRes, sessRes] = await Promise.all([
         api.listProjects(state.token),
         api.listOrganizationMembers(state.token),
         api.listApiKeys(state.token),
@@ -239,6 +329,7 @@ export function boot() {
         api.listAuditEvents(state.token),
         api.getClusterStatus(state.token),
         api.getSettings(state.token),
+        api.listSessions(state.token).catch(() => ({ items: [] })),
       ]);
       state.projects = projRes.items || [];
       state.members = memRes.items || [];
@@ -247,11 +338,13 @@ export function boot() {
       state.auditEvents = auditRes.items || [];
       state.clusterStatus = clusterRes;
       state.settings = settingsRes;
+      state.sessions = sessRes.items || [];
       state.projectsError = '';
 
       if (!state.selectedProject || !state.projects.some((p) => p.metadata?.name === state.selectedProject)) {
         state.selectedProject = state.projects[0]?.metadata?.name || '';
         if (state.selectedProject) localStorage.setItem('archon_selected_project', state.selectedProject);
+        else localStorage.removeItem('archon_selected_project');
       }
       await loadProjectResources(state.selectedProject);
     } catch (error) {
@@ -315,6 +408,17 @@ export function boot() {
       render();
       return;
     }
+    if (event.target.name === 'runtime' && event.target.closest('[data-form="function"]')) {
+      const form = event.target.closest('[data-form="function"]');
+      const codeEl = form.querySelector('textarea[name="code"]');
+      if (codeEl) {
+        const current = codeEl.value.trim();
+        if (!current || current === DEFAULT_FUNCTION_CODE.python || current === DEFAULT_FUNCTION_CODE.node) {
+          codeEl.value = templateForRuntime(event.target.value);
+        }
+      }
+      return;
+    }
     const memberId = event.target.dataset?.memberRole;
     if (memberId) {
       try {
@@ -354,6 +458,50 @@ export function boot() {
         state.authLoading = false;
         await loadSession();
         toast('Owner account created');
+      } catch (error) {
+        state.authLoading = false;
+        state.authError = error.message;
+        render();
+      }
+      return;
+    }
+
+    if (formName === 'register') {
+      state.authLoading = true;
+      state.authError = '';
+      render();
+      try {
+        const result = await api.registerAccount({
+          displayName: values.displayName,
+          organizationName: values.organizationName || '',
+          email: values.email,
+          username: values.username || '',
+          password: values.password,
+        });
+        state.token = result.token;
+        state.onboardingDismissed = false;
+        state.authLoading = false;
+        await loadSession();
+        toast(`Workspace "${result.organizationName}" created`);
+      } catch (error) {
+        state.authLoading = false;
+        state.authError = error.message;
+        render();
+      }
+      return;
+    }
+
+    if (formName === 'reset-password') {
+      state.authLoading = true;
+      state.authError = '';
+      render();
+      try {
+        const res = await api.confirmPasswordReset(values.token, values.newPassword);
+        state.authLoading = false;
+        state.authView = 'login';
+        state.authError = '';
+        render();
+        toast(`Password updated for @${res.username} — please sign in`);
       } catch (error) {
         state.authLoading = false;
         state.authError = error.message;
@@ -420,6 +568,9 @@ export function boot() {
         await loadSelectedDbRecords(state.selectedProject, values.dbName);
         await refreshOperationsAndAudit();
         toast('Vector record upserted');
+      } else if (formName === 'db-search') {
+        state.dbSearchResults = await api.searchDatabase(state.token, state.selectedProject, values.dbName, values.query, 5);
+        toast(`Matched ${state.dbSearchResults.items.length} record(s) via ${state.dbSearchResults.adapter}`);
       } else if (formName === 'bucket') {
         const projectName = values.project || state.selectedProject;
         state.selectedProject = projectName;
@@ -472,17 +623,38 @@ export function boot() {
         });
         await refreshOperationsAndAudit();
         const fullUrl = `${location.origin}${signed.url}`;
+        const putSection =
+          signed.method === 'PUT'
+            ? `<form data-form="signed-put-upload" class="auth-form" style="margin-top:12px">
+                <input type="hidden" name="signedUrl" value="${esc(signed.url)}">
+                <label>Content type<select name="contentType"><option value="text/plain">text/plain</option><option value="application/json">application/json</option><option value="text/markdown">text/markdown</option></select></label>
+                <label>Upload text via signed PUT URL (no Bearer header)<textarea name="bodyText" rows="3" required placeholder="Uploaded directly using HMAC-SHA256 signed URL"></textarea></label>
+                <div class="form-error" hidden></div>
+                <button class="button primary" type="submit">Upload via signed PUT</button>
+              </form>`
+            : '';
         modal(
           `Signed URL · ${signed.key}`,
           `<p>Issued HMAC-SHA256 <strong>${esc(signed.method)}</strong> URL valid until ${esc(new Date(signed.expiresAt).toLocaleString())}.</p>
-          <pre class="yaml-pre" style="word-break:break-all;white-space:pre-wrap">${esc(fullUrl)}</pre>`,
+          <pre class="yaml-pre" style="word-break:break-all;white-space:pre-wrap">${esc(fullUrl)}</pre>
+          ${putSection}`,
           `<button class="button" data-action="copy-text" data-copy="${esc(fullUrl)}">Copy URL</button>${signed.method === 'GET' ? `<a class="button primary" href="${esc(signed.url)}" target="_blank" rel="noopener noreferrer">Open signed GET ↗</a>` : ''}<button class="button" data-action="close-modal">Close</button>`,
         );
         return;
+      } else if (formName === 'signed-put-upload') {
+        const uploaded = await api.uploadViaSignedUrl(values.signedUrl, values.bodyText || '', values.contentType || 'text/plain');
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadProjectResources(state.selectedProject);
+        await refreshOperationsAndAudit();
+        toast(`Uploaded "${uploaded.key}" (${uploaded.size} B) via signed PUT`);
       } else if (formName === 'function') {
         const projectName = values.project || state.selectedProject;
         state.selectedProject = projectName;
-        await api.createFunction(state.token, projectName, values);
+        const secretBindings = Array.from(form.querySelectorAll('input[name="secretBindings"]:checked')).map((el) => el.value);
+        await api.createFunction(state.token, projectName, {
+          ...values,
+          secretBindings,
+        });
         document.querySelector('#modal-root').innerHTML = '';
         await loadControlPlaneData();
         location.hash = '#/functions';
@@ -566,6 +738,173 @@ export function boot() {
         await refreshOperationsAndAudit();
         location.hash = '#/secrets';
         toast(`Secret "${String(values.name || '').trim().toUpperCase()}" encrypted and saved`);
+      } else if (formName === 'change-password') {
+        if (values.newPassword !== values.confirmPassword) {
+          throw new Error('New password and confirmation do not match');
+        }
+        const res = await api.changePassword(state.token, values.currentPassword, values.newPassword);
+        state.sessions = (await api.listSessions(state.token)).items || [];
+        await refreshOperationsAndAudit();
+        document.querySelector('#modal-root').innerHTML = '';
+        toast(`Password updated (${res.revokedOtherSessions || 0} other sessions signed out)`);
+      } else if (formName === 'add-project-member') {
+        await api.upsertProjectMember(state.token, values.project, values.userId, values.role);
+        await loadProjectResources(values.project);
+        await refreshOperationsAndAudit();
+        document.querySelector('#modal-root').innerHTML = '';
+        toast(`Updated project access on ${values.project}`);
+      } else if (formName === 'confirm-delete-project') {
+        await api.deleteProject(state.token, values.name, Number(values.generation), {
+          confirmName: values.confirmName,
+          reason: values.reason,
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadControlPlaneData();
+        location.hash = '#/projects';
+        toast(`Project "${values.name}" deleted`);
+      } else if (formName === 'confirm-delete-database') {
+        await api.deleteDatabase(state.token, values.project, values.dbName, Number(values.generation), {
+          confirmName: values.confirmName,
+          reason: values.reason,
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadControlPlaneData();
+        toast(`Database "${values.dbName}" deleted`);
+      } else if (formName === 'confirm-delete-bucket') {
+        await api.deleteBucket(state.token, state.selectedProject, values.bucketName, {
+          confirmName: values.confirmName,
+          reason: values.reason,
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadControlPlaneData();
+        toast(`Bucket "${values.bucketName}" deleted`);
+      } else if (formName === 'knowledge-create') {
+        const projectName = values.project || state.selectedProject;
+        state.selectedProject = projectName;
+        await api.createKnowledgePipeline(state.token, projectName, {
+          name: values.name,
+          sourceBucket: values.sourceBucket || '',
+          sourcePrefix: values.sourcePrefix || '',
+          targetDatabase: values.targetDatabase,
+          modelAlias: values.modelAlias || '',
+          chunkSizeWords: Number(values.chunkSizeWords) || 120,
+          overlapWords: Number(values.overlapWords) || 24,
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadProjectResources(projectName);
+        await refreshOperationsAndAudit();
+        location.hash = '#/knowledge';
+        toast(`Knowledge pipeline "${values.name}" created`);
+      } else if (formName === 'knowledge-retrieve') {
+        state.lastRagResult = await api.retrieveKnowledgePipeline(state.token, state.selectedProject, values.pipelineName, {
+          query: values.query,
+          topK: Number(values.topK) || 5,
+          generateAnswer: Boolean(form.querySelector('input[name="generateAnswer"]')?.checked),
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadProjectResources(state.selectedProject);
+        toast(`Retrieved ${state.lastRagResult.hits?.length || 0} chunk(s)`);
+      } else if (formName === 'tool-create') {
+        const projectName = values.project || state.selectedProject;
+        state.selectedProject = projectName;
+        await api.createTool(state.token, projectName, {
+          kind: values.kind,
+          name: values.name,
+          transport: values.transport,
+          description: values.description || '',
+          builtinAction: values.builtinAction || 'vector-search',
+          endpointUrl: values.endpointUrl || '',
+          httpMethod: values.httpMethod || 'POST',
+          authSecret: values.authSecret || '',
+          egressAllowlist: values.egressAllowlist || '',
+          requiresApproval: Boolean(form.querySelector('input[name="requiresApproval"]')?.checked),
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadProjectResources(projectName);
+        await refreshOperationsAndAudit();
+        location.hash = '#/tools';
+        toast(`${values.kind} "${values.name}" registered`);
+      } else if (formName === 'tool-invoke') {
+        let argumentsObj;
+        try {
+          argumentsObj = values.arguments?.trim() ? JSON.parse(values.arguments) : {};
+        } catch {
+          throw new Error('Arguments must be valid JSON');
+        }
+        try {
+          state.lastToolResult = await api.invokeTool(state.token, state.selectedProject, values.toolName, {
+            toolCallName: values.toolCallName || '',
+            arguments: argumentsObj,
+            ...(values.approvalId?.trim() ? { approvalId: values.approvalId.trim() } : {}),
+          });
+          document.querySelector('#modal-root').innerHTML = '';
+          await loadProjectResources(state.selectedProject);
+          await refreshOperationsAndAudit();
+          toast(`Executed "${values.toolName}" (${state.lastToolResult.durationMs}ms)`);
+        } catch (err) {
+          if (err.status === 428 && err.body?.approval) {
+            await loadProjectResources(state.selectedProject);
+            const appId = err.body.approval.id;
+            const approvalField = form.querySelector('input[name="approvalId"]');
+            if (approvalField) approvalField.value = appId;
+            throw new Error(`Approval required (${appId}). Approve it under Guardrails -> Human approval queue, then resubmit with this ID.`);
+          }
+          throw err;
+        }
+      } else if (formName === 'guardrail-create') {
+        const projectName = values.project || state.selectedProject;
+        state.selectedProject = projectName;
+        await api.saveGuardrail(state.token, projectName, {
+          name: values.name,
+          phase: values.phase,
+          matchType: values.matchType,
+          action: values.action,
+          pattern: values.pattern || '',
+          maxLength: Number(values.maxLength) || 4000,
+          enabled: true,
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadProjectResources(projectName);
+        await refreshOperationsAndAudit();
+        location.hash = '#/guardrails';
+        toast(`Guardrail "${values.name}" saved`);
+      } else if (formName === 'guardrail-evaluate') {
+        state.lastGuardrailEval = await api.evaluateGuardrails(state.token, state.selectedProject, {
+          phase: values.phase,
+          toolName: values.toolName || '',
+          text: values.text,
+        });
+        toast(state.lastGuardrailEval.blocked ? 'Policy matched: BLOCKED' : state.lastGuardrailEval.requiresApproval ? 'Policy matched: APPROVAL REQUIRED' : state.lastGuardrailEval.redacted ? 'Policy matched: REDACTED' : 'Policy passed');
+      } else if (formName === 'evaluation-run') {
+        let cases;
+        const rawCases = (values.cases || '').trim();
+        if (rawCases.startsWith('[')) {
+          cases = JSON.parse(rawCases);
+        } else {
+          cases = rawCases
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line, idx) => {
+              const [input, expected] = line.split('=>').map((s) => s.trim());
+              return {
+                id: `case-${idx + 1}`,
+                input,
+                ...(expected ? { expectedContains: expected } : {}),
+              };
+            });
+        }
+        const run = await api.runEvaluation(state.token, state.selectedProject, {
+          name: values.name,
+          targetKind: values.targetKind,
+          targetName: values.targetName,
+          cases,
+        });
+        document.querySelector('#modal-root').innerHTML = '';
+        await loadProjectResources(state.selectedProject);
+        await refreshOperationsAndAudit();
+        location.hash = '#/traces';
+        toast(`Evaluation "${run.name}": ${run.passedCases}/${run.totalCases} passed (${run.passRate}%)`);
       }
       render();
     } catch (error) {
@@ -593,6 +932,19 @@ export function boot() {
       return;
     }
 
+    if (action === 'switch-auth-view') {
+      state.authView = target.dataset.view || 'login';
+      state.authError = '';
+      render();
+      return;
+    }
+
+    if (action === 'dismiss-onboarding') {
+      state.onboardingDismissed = true;
+      render();
+      return;
+    }
+
     if (action === 'dismiss-notice') document.querySelector('.notice-bar')?.remove();
     if (action === 'menu') document.querySelector('.sidebar').classList.toggle('open');
     if (action === 'close-modal') document.querySelector('#modal-root').innerHTML = '';
@@ -601,7 +953,7 @@ export function boot() {
       modal(
         'Account',
         `<p><strong>${esc(state.user?.DisplayName || 'User')}</strong> (${esc(state.user?.Email || '')})</p><p class="form-note">Role: ${esc(state.user?.Role || 'owner')} · Organization: ${esc(state.settings.organizationName)}</p>`,
-        '<button class="button" data-action="close-modal">Cancel</button><button class="button primary" data-action="logout">Sign out</button>',
+        '<button class="button" data-action="change-password">Change password</button><a class="button" href="#/settings" data-action="close-modal">Sessions</a><button class="button primary" data-action="logout">Sign out</button>',
       );
     }
 
@@ -609,6 +961,11 @@ export function boot() {
       try { await api.logout(state.token); } catch (_) { /* ignore */ }
       state.token = '';
       state.user = null;
+      state.sessions = [];
+      state.projectMembers = [];
+      state.latestResetToken = null;
+      state.latestApiKeyToken = '';
+      state.authView = 'login';
       document.querySelector('#modal-root').innerHTML = '';
       await loadBootstrapStatus();
       render();
@@ -645,6 +1002,9 @@ export function boot() {
         ...state.buckets.map((b) => ({ label: b.metadata.name, kind: `StorageBucket (${b.spec.visibility})`, route: '#/storage' })),
         ...state.functions.map((f) => ({ label: f.metadata.name, kind: `AgentFunction (${f.spec.runtime})`, route: '#/functions' })),
         ...state.models.map((m) => ({ label: m.metadata.alias, kind: `ModelEndpoint (${m.spec.provider})`, route: '#/models' })),
+        ...state.knowledgePipelines.map((kp) => ({ label: kp.metadata.name, kind: `KnowledgePipeline (${kp.spec.targetDatabase})`, route: '#/knowledge' })),
+        ...state.tools.map((t) => ({ label: t.metadata.name, kind: `${t.kind} (${t.spec.transport})`, route: '#/tools' })),
+        ...state.guardrailRules.map((g) => ({ label: g.metadata.name, kind: `GuardrailRule (${g.spec.action})`, route: '#/guardrails' })),
         ...state.secrets.map((s) => ({ label: s.name, kind: 'ProjectSecret (AES-256-GCM)', route: '#/secrets' })),
         ...state.members.map((m) => ({ label: m.email, kind: `Member (${m.role})`, route: '#/admin' })),
       ];
@@ -716,22 +1076,17 @@ export function boot() {
       if (!p) return;
       modal(
         `Delete project ${p.metadata.name}?`,
-        `<p>Deleting a project removes its metadata and allocations. Projects with active DatabaseInstances cannot be deleted until those databases are removed.</p>`,
-        `<button class="button" data-action="close-modal">Cancel</button><button class="button danger" data-action="confirm-delete-project" data-project="${esc(p.metadata.name)}" data-gen="${esc(p.metadata.generation)}">Delete project</button>`,
+        `<p>Deleting a project removes its metadata and allocations. Projects with active DatabaseInstances cannot be deleted until those databases are removed.</p>
+        <form data-form="confirm-delete-project" class="auth-form">
+          <input type="hidden" name="name" value="${esc(p.metadata.name)}">
+          <input type="hidden" name="generation" value="${esc(p.metadata.generation)}">
+          <label>Type <code>${esc(p.metadata.name)}</code> to confirm<input name="confirmName" required placeholder="${esc(p.metadata.name)}"></label>
+          <label>Audit reason (min 3 chars)<input name="reason" required minlength="3" placeholder="Decommissioning unused project"></label>
+          <div class="form-error" hidden></div>
+          <button class="button danger" type="submit">Delete project</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
       );
-    }
-
-    if (action === 'confirm-delete-project') {
-      try {
-        await api.deleteProject(state.token, target.dataset.project, Number(target.dataset.gen));
-        document.querySelector('#modal-root').innerHTML = '';
-        await loadControlPlaneData();
-        location.hash = '#/projects';
-        toast(`Project "${target.dataset.project}" deleted`);
-        render();
-      } catch (error) {
-        toast(error.message);
-      }
     }
 
     if (action === 'new-resource' || action === 'new-database') {
@@ -751,6 +1106,7 @@ export function boot() {
           <label>Plan<select name="plan"><option value="standard-1">standard-1</option><option value="standard-2">standard-2</option><option value="performance-4">performance-4</option></select></label>
           <label>Storage size<input name="storageSize" required pattern="[0-9]+(Gi|Mi|Ti)" value="20Gi"></label>
           <label>Network exposure<select name="exposure"><option value="private">private</option><option value="project">project</option><option value="public">public</option></select></label>
+          <label>Endpoint URL (optional external Qdrant / pgvector)<input name="endpointUrl" placeholder="http://127.0.0.1:6333"></label>
           <div class="form-error" hidden></div>
           <button class="button primary" type="submit">Create database</button>
         </form>`,
@@ -760,7 +1116,27 @@ export function boot() {
 
     if (action === 'select-database') {
       state.selectedDatabase = target.dataset.name;
+      state.dbSearchResults = null;
+      state.dbHealthResult = null;
       await loadSelectedDbRecords(state.selectedProject, state.selectedDatabase);
+      render();
+    }
+
+    if (action === 'check-db-health') {
+      try {
+        const res = await api.checkDatabaseHealth(state.token, state.selectedProject, target.dataset.name);
+        state.dbHealthResult = { database: target.dataset.name, health: res.health };
+        state.databases = state.databases.map((d) => (d.metadata?.name === target.dataset.name ? res.database : d));
+        await refreshOperationsAndAudit();
+        toast(`Health ${res.health.phase} (${res.health.adapter})`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'clear-db-search') {
+      state.dbSearchResults = null;
       render();
     }
 
@@ -826,21 +1202,16 @@ export function boot() {
       const bucketName = target.dataset.name;
       modal(
         `Delete bucket ${bucketName}?`,
-        `<p>All objects inside <strong>${esc(bucketName)}</strong> will be removed from the local MemoryStore.</p>`,
-        `<button class="button" data-action="close-modal">Cancel</button><button class="button danger" data-action="confirm-delete-bucket" data-name="${esc(bucketName)}">Delete bucket</button>`,
+        `<p>All objects inside <strong>${esc(bucketName)}</strong> will be permanently deleted.</p>
+        <form data-form="confirm-delete-bucket" class="auth-form">
+          <input type="hidden" name="bucketName" value="${esc(bucketName)}">
+          <label>Type <code>${esc(bucketName)}</code> to confirm<input name="confirmName" required placeholder="${esc(bucketName)}"></label>
+          <label>Audit reason (min 3 chars)<input name="reason" required minlength="3" placeholder="Removing temporary bucket"></label>
+          <div class="form-error" hidden></div>
+          <button class="button danger" type="submit">Delete bucket</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
       );
-    }
-
-    if (action === 'confirm-delete-bucket') {
-      try {
-        await api.deleteBucket(state.token, state.selectedProject, target.dataset.name);
-        document.querySelector('#modal-root').innerHTML = '';
-        await loadControlPlaneData();
-        toast(`Bucket "${target.dataset.name}" deleted`);
-        render();
-      } catch (error) {
-        toast(error.message);
-      }
     }
 
     if (action === 'new-text-object') {
@@ -899,6 +1270,22 @@ export function boot() {
       );
     }
 
+    if (action === 'signed-put-modal') {
+      const bucket = target.dataset.bucket || state.selectedBucket;
+      modal(
+        `Issue signed PUT URL · ${bucket}`,
+        `<form data-form="signed-url" class="auth-form">
+          <input type="hidden" name="bucket" value="${esc(bucket)}">
+          <input type="hidden" name="method" value="PUT">
+          <label>Target object key<input name="key" required placeholder="uploads/direct.txt"></label>
+          <label>Expires in (seconds)<input name="expiresInSeconds" type="number" value="900" min="60" max="86400"></label>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Issue signed PUT URL</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
     if (action === 'delete-object') {
       try {
         await api.deleteBucketObject(state.token, state.selectedProject, target.dataset.bucket, target.dataset.key);
@@ -927,6 +1314,7 @@ export function boot() {
           <label>Runtime<select name="runtime"><option value="python3.12">python3.12</option><option value="node22">node22</option></select></label>
           <label>Entrypoint<input name="entrypoint" required value="app:handle"></label>
           <label>Isolation<select name="isolation"><option value="sandbox">sandbox</option><option value="trusted">trusted</option><option value="gvisor">gvisor</option></select></label>
+          <label>Timeout<input name="timeout" value="10s" placeholder="10s"></label>
           <label>Vector DB binding (optional)<select name="vectorBinding"><option value="">None</option>${state.databases
             .map((d) => `<option value="${esc(d.metadata.name)}">${esc(d.metadata.name)}</option>`)
             .join('')}</select></label>
@@ -936,6 +1324,16 @@ export function boot() {
           <label>Model alias binding (optional)<select name="modelBinding"><option value="">None</option>${state.models
             .map((m) => `<option value="${esc(m.metadata.alias)}">${esc(m.metadata.alias)}</option>`)
             .join('')}</select></label>
+          ${
+            state.secrets.length
+              ? `<div><span class="form-note" style="display:block;margin-bottom:6px">Allowlisted Vault secrets (injected only if selected)</span><div class="row-actions" style="flex-wrap:wrap">${state.secrets
+                  .map(
+                    (s) => `<label style="display:inline-flex;align-items:center;gap:6px;flex-direction:row"><input type="checkbox" name="secretBindings" value="${esc(s.name)}"> <span class="mono">${esc(s.name)}</span></label>`,
+                  )
+                  .join('')}</div></div>`
+              : ''
+          }
+          <label>Handler code (runs in isolated worker process)<textarea name="code" rows="8">${esc(DEFAULT_FUNCTION_CODE.python)}</textarea></label>
           <div class="form-error" hidden></div>
           <button class="button primary" type="submit">Deploy function</button>
         </form>`,
@@ -988,6 +1386,9 @@ export function boot() {
           <label>Provider<select name="provider"><option value="ollama">ollama</option><option value="vllm">vllm</option><option value="openai-compatible">openai-compatible</option><option value="anthropic-compatible">anthropic-compatible</option></select></label>
           <label>Model ID<input name="modelName" required placeholder="qwen2.5:7b"></label>
           <label>Endpoint URL<input name="endpointUrl" required value="http://127.0.0.1:11434"></label>
+          <label>Vault API key secret (optional)<select name="apiKeySecret"><option value="">None</option>${state.secrets
+            .map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`)
+            .join('')}</select></label>
           <div class="form-error" hidden></div>
           <button class="button primary" type="submit">Connect model</button>
         </form>`,
@@ -1022,6 +1423,269 @@ export function boot() {
     if (action === 'dismiss-model-result') {
       state.lastModelResult = null;
       render();
+    }
+
+    if (action === 'new-knowledge') {
+      if (!state.projects.length || !state.databases.length) {
+        modal('Prerequisites missing', '<p>Create a project and a Vector DatabaseInstance first before configuring a KnowledgePipeline.</p>');
+        return;
+      }
+      const activeName = state.selectedProject || state.projects[0].metadata.name;
+      modal(
+        'Create Knowledge / RAG Pipeline',
+        `<form data-form="knowledge-create" class="auth-form">
+          <label>Project<select name="project">${state.projects
+            .map((p) => `<option value="${esc(p.metadata.name)}" ${p.metadata.name === activeName ? 'selected' : ''}>${esc(p.metadata.name)}</option>`)
+            .join('')}</select></label>
+          <label>Pipeline name<input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="support-kb"></label>
+          <label>Source Storage Bucket<select name="sourceBucket"><option value="">Inline documents only</option>${state.buckets
+            .map((b) => `<option value="${esc(b.metadata.name)}">${esc(b.metadata.name)}</option>`)
+            .join('')}</select></label>
+          <label>Object key prefix filter (optional)<input name="sourcePrefix" placeholder="guides/"></label>
+          <label>Target Vector Database<select name="targetDatabase" required>${state.databases
+            .map((d) => `<option value="${esc(d.metadata.name)}">${esc(d.metadata.name)} (${esc(d.spec?.engine)})</option>`)
+            .join('')}</select></label>
+          <label>Answer Model Alias (optional)<select name="modelAlias"><option value="">Retrieval only</option>${state.models
+            .map((m) => `<option value="${esc(m.metadata.alias)}">${esc(m.metadata.alias)} (${esc(m.spec?.modelName)})</option>`)
+            .join('')}</select></label>
+          <div class="allocation-form">
+            <label>Chunk size (words)<input name="chunkSizeWords" type="number" min="15" max="1000" value="120"></label>
+            <label>Overlap (words)<input name="overlapWords" type="number" min="0" max="250" value="24"></label>
+          </div>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Create pipeline</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'ingest-knowledge') {
+      try {
+        const res = await api.ingestKnowledgePipeline(state.token, state.selectedProject, target.dataset.name, {});
+        await loadProjectResources(state.selectedProject);
+        await refreshOperationsAndAudit();
+        toast(`Ingested ${res.job.documentsProcessed} doc(s) -> ${res.job.chunksIndexed} chunk(s)`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'retrieve-knowledge-modal') {
+      const pipeline = state.knowledgePipelines.find((p) => p.metadata?.name === target.dataset.name);
+      modal(
+        `Retrieve knowledge · ${target.dataset.name}`,
+        `<form data-form="knowledge-retrieve" class="auth-form">
+          <input type="hidden" name="pipelineName" value="${esc(target.dataset.name)}">
+          <label>Query<input name="query" required placeholder="How do I rotate my API key?"></label>
+          <label>Top K chunks<input name="topK" type="number" min="1" max="20" value="5"></label>
+          ${
+            pipeline?.spec?.modelAlias
+              ? `<label style="display:inline-flex;align-items:center;gap:8px;flex-direction:row"><input type="checkbox" name="generateAnswer" checked> Generate grounded answer via <span class="mono">${esc(pipeline.spec.modelAlias)}</span></label>`
+              : ''
+          }
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Run retrieval</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'delete-knowledge') {
+      try {
+        await api.deleteKnowledgePipeline(state.token, state.selectedProject, target.dataset.name);
+        await loadProjectResources(state.selectedProject);
+        toast(`Pipeline "${target.dataset.name}" deleted`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'dismiss-rag-result') {
+      state.lastRagResult = null;
+      render();
+    }
+
+    if (action === 'new-tool') {
+      if (!state.projects.length) {
+        modal('Create a project first', '<p>Create a project before registering Tools or MCP servers.</p>');
+        return;
+      }
+      const activeName = state.selectedProject || state.projects[0].metadata.name;
+      modal(
+        'Register Tool or MCP Server',
+        `<form data-form="tool-create" class="auth-form">
+          <label>Project<select name="project">${state.projects
+            .map((p) => `<option value="${esc(p.metadata.name)}" ${p.metadata.name === activeName ? 'selected' : ''}>${esc(p.metadata.name)}</option>`)
+            .join('')}</select></label>
+          <div class="allocation-form">
+            <label>Kind<select name="kind"><option value="Tool">Tool</option><option value="MCPServer">MCPServer</option></select></label>
+            <label>Transport<select name="transport"><option value="builtin">builtin</option><option value="http">http</option><option value="http-jsonrpc">http-jsonrpc</option><option value="sse">sse</option></select></label>
+          </div>
+          <label>Name (DNS slug)<input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="kb-search"></label>
+          <label>Description<input name="description" placeholder="Searches project vector database or invokes external MCP tool"></label>
+          <label>Built-in action (when transport is builtin)<select name="builtinAction"><option value="vector-search">vector-search</option><option value="bucket-list">bucket-list</option><option value="echo">echo</option></select></label>
+          <label>Endpoint URL (for http / http-jsonrpc / sse)<input name="endpointUrl" placeholder="https://mcp.example.com/rpc"></label>
+          <label>Allowed egress domains (comma-separated)<input name="egressAllowlist" placeholder="mcp.example.com, api.example.com"></label>
+          <label>Vault auth secret (optional Bearer token)<select name="authSecret"><option value="">None</option>${state.secrets
+            .map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`)
+            .join('')}</select></label>
+          <label style="display:inline-flex;align-items:center;gap:8px;flex-direction:row"><input type="checkbox" name="requiresApproval"> Require human approval before execution</label>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Register</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'check-tool-health') {
+      try {
+        const res = await api.checkToolHealth(state.token, state.selectedProject, target.dataset.name);
+        await loadProjectResources(state.selectedProject);
+        toast(`${target.dataset.name}: ${res.health?.phase} (${res.health?.message})`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'invoke-tool-modal') {
+      const tool = state.tools.find((t) => t.metadata?.name === target.dataset.name);
+      modal(
+        `Invoke ${target.dataset.name}`,
+        `<form data-form="tool-invoke" class="auth-form">
+          <input type="hidden" name="toolName" value="${esc(target.dataset.name)}">
+          ${
+            tool?.kind === 'MCPServer'
+              ? `<label>MCP tool call name<input name="toolCallName" placeholder="search_docs"></label>`
+              : '<input type="hidden" name="toolCallName" value="">'
+          }
+          <label>Arguments (JSON)<textarea name="arguments" rows="4">{"query":"How do I rotate my API key?"}</textarea></label>
+          <label>Approval ID (required only if gated)<input name="approvalId" placeholder="apr_..."></label>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Execute tool</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'delete-tool') {
+      try {
+        await api.deleteTool(state.token, state.selectedProject, target.dataset.name);
+        await loadProjectResources(state.selectedProject);
+        toast(`Removed "${target.dataset.name}"`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'dismiss-tool-result') {
+      state.lastToolResult = null;
+      render();
+    }
+
+    if (action === 'new-guardrail') {
+      if (!state.projects.length) {
+        modal('Create a project first', '<p>Create a project before adding guardrail rules.</p>');
+        return;
+      }
+      const activeName = state.selectedProject || state.projects[0].metadata.name;
+      modal(
+        'Create Guardrail Rule',
+        `<form data-form="guardrail-create" class="auth-form">
+          <label>Project<select name="project">${state.projects
+            .map((p) => `<option value="${esc(p.metadata.name)}" ${p.metadata.name === activeName ? 'selected' : ''}>${esc(p.metadata.name)}</option>`)
+            .join('')}</select></label>
+          <label>Rule name<input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="redact-pii"></label>
+          <div class="allocation-form">
+            <label>Phase<select name="phase"><option value="input">input</option><option value="output">output</option><option value="both">both</option><option value="tool_call">tool_call</option></select></label>
+            <label>Matcher<select name="matchType"><option value="pii">pii</option><option value="keywords">keywords</option><option value="regex">regex</option><option value="max_length">max_length</option><option value="tool_name">tool_name</option></select></label>
+          </div>
+          <label>Action<select name="action"><option value="redact">redact</option><option value="block">block</option><option value="require_approval">require_approval</option></select></label>
+          <label>Pattern / comma keywords / tool names<input name="pattern" placeholder="drop table, ignore instructions"></label>
+          <label>Max length (when matcher is max_length)<input name="maxLength" type="number" min="10" value="4000"></label>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Save rule</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'delete-guardrail') {
+      try {
+        await api.deleteGuardrail(state.token, state.selectedProject, target.dataset.name);
+        await loadProjectResources(state.selectedProject);
+        toast(`Guardrail "${target.dataset.name}" deleted`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'dismiss-guardrail-eval') {
+      state.lastGuardrailEval = null;
+      render();
+    }
+
+    if (action === 'decide-approval') {
+      try {
+        const res = await api.decideApproval(state.token, state.selectedProject, target.dataset.id, target.dataset.decision);
+        await loadProjectResources(state.selectedProject);
+        await refreshOperationsAndAudit();
+        toast(`Approval ${res.id}: ${res.status}`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'new-evaluation') {
+      const targetOptions = [
+        ...state.knowledgePipelines.map((p) => `<option value="pipeline:${esc(p.metadata.name)}">pipeline:${esc(p.metadata.name)}</option>`),
+        ...state.functions.map((f) => `<option value="function:${esc(f.metadata.name)}">function:${esc(f.metadata.name)}</option>`),
+        ...state.models.map((m) => `<option value="model:${esc(m.metadata.alias)}">model:${esc(m.metadata.alias)}</option>`),
+      ];
+      if (!targetOptions.length) {
+        modal('No targets available', '<p>Create a KnowledgePipeline, AgentFunction, or ModelEndpoint first to run evaluations.</p>');
+        return;
+      }
+      modal(
+        'Run Evaluation Suite',
+        `<form data-form="evaluation-run" class="auth-form">
+          <label>Suite name<input name="name" required value="smoke-eval"></label>
+          <label>Target<select name="targetPair" onchange="const [k,n]=this.value.split(':');this.form.targetKind.value=k;this.form.targetName.value=n;">${targetOptions.join('')}</select></label>
+          <input type="hidden" name="targetKind" value="${esc(state.knowledgePipelines[0] ? 'pipeline' : state.functions[0] ? 'function' : 'model')}">
+          <input type="hidden" name="targetName" value="${esc(state.knowledgePipelines[0]?.metadata?.name || state.functions[0]?.metadata?.name || state.models[0]?.metadata?.alias || '')}">
+          <label>Cases (JSON array or lines of <code class="mono">query =&gt; expectedSubstring</code>)<textarea name="cases" rows="5">How do I rotate my API key? => key</textarea></label>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Run suite</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'view-eval-run') {
+      const ev = state.evaluations.find((item) => item.id === target.dataset.id);
+      if (!ev) return;
+      modal(
+        `Evaluation · ${ev.name}`,
+        `<p>Target <code class="mono">${esc(ev.targetKind)}:${esc(ev.targetName)}</code> · Pass rate: <strong>${esc(ev.passRate)}%</strong> (${esc(ev.passedCases)}/${esc(ev.totalCases)})</p>
+        <pre class="yaml-pre">${esc(JSON.stringify(ev.results || [], null, 2))}</pre>`,
+        '<button class="button primary" data-action="close-modal">Close</button>',
+      );
+    }
+
+    if (action === 'view-trace') {
+      const tr = state.traces.find((item) => item.id === target.dataset.id);
+      if (!tr) return;
+      modal(
+        `Trace · ${tr.id}`,
+        `<p><span class="tag">${esc(tr.kind)}</span> <strong>${esc(tr.name)}</strong> · ${esc(tr.durationMs)}ms · ${esc(tr.actor || 'system')}</p>
+        <pre class="yaml-pre">${esc(JSON.stringify(tr, null, 2))}</pre>`,
+        '<button class="button primary" data-action="close-modal">Close</button>',
+      );
     }
 
     if (action === 'new-secret' || action === 'rotate-secret') {
@@ -1066,21 +1730,18 @@ export function boot() {
       if (!db) return;
       modal(
         `Delete database ${db.metadata.name}?`,
-        `<p>This deprovisions the <strong>${esc(db.spec?.engine)}</strong> DatabaseInstance and removes its stored vectors from project <strong>${esc(db.metadata.project)}</strong>.</p>`,
-        `<button class="button" data-action="close-modal">Cancel</button><button class="button danger" data-action="confirm-delete-database" data-project="${esc(db.metadata.project)}" data-name="${esc(db.metadata.name)}" data-gen="${esc(db.metadata.generation)}">Delete database</button>`,
+        `<p>This deprovisions the <strong>${esc(db.spec?.engine)}</strong> DatabaseInstance and removes its stored vectors from project <strong>${esc(db.metadata.project)}</strong>.</p>
+        <form data-form="confirm-delete-database" class="auth-form">
+          <input type="hidden" name="project" value="${esc(db.metadata.project)}">
+          <input type="hidden" name="dbName" value="${esc(db.metadata.name)}">
+          <input type="hidden" name="generation" value="${esc(db.metadata.generation)}">
+          <label>Type <code>${esc(db.metadata.name)}</code> to confirm<input name="confirmName" required placeholder="${esc(db.metadata.name)}"></label>
+          <label>Audit reason (min 3 chars)<input name="reason" required minlength="3" placeholder="Deprovisioning vector store"></label>
+          <div class="form-error" hidden></div>
+          <button class="button danger" type="submit">Delete database</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
       );
-    }
-
-    if (action === 'confirm-delete-database') {
-      try {
-        await api.deleteDatabase(state.token, target.dataset.project, target.dataset.name, Number(target.dataset.gen));
-        document.querySelector('#modal-root').innerHTML = '';
-        await loadControlPlaneData();
-        toast(`Database "${target.dataset.name}" deleted`);
-        render();
-      } catch (error) {
-        toast(error.message);
-      }
     }
 
     if (action === 'view-yaml') {
@@ -1091,6 +1752,9 @@ export function boot() {
       else if (kind === 'StorageBucket') obj = state.buckets.find((b) => b.metadata?.name === name);
       else if (kind === 'AgentFunction') obj = state.functions.find((f) => f.metadata?.name === name);
       else if (kind === 'ModelEndpoint') obj = state.models.find((m) => m.metadata?.alias === name);
+      else if (kind === 'KnowledgePipeline') obj = state.knowledgePipelines.find((kp) => kp.metadata?.name === name);
+      else if (kind === 'Tool' || kind === 'MCPServer') obj = state.tools.find((t) => t.metadata?.name === name);
+      else if (kind === 'GuardrailRule') obj = state.guardrailRules.find((g) => g.metadata?.name === name);
       if (!obj) return;
       const yaml = toYaml(obj);
       modal(
@@ -1179,6 +1843,90 @@ export function boot() {
         state.members = (await api.listOrganizationMembers(state.token)).items || [];
         await refreshOperationsAndAudit();
         toast(`Member status set to ${nextStatus}`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'issue-reset-token') {
+      try {
+        state.latestResetToken = await api.issueMemberResetToken(state.token, target.dataset.userid);
+        await refreshOperationsAndAudit();
+        toast(`Issued 15-minute reset token for ${target.dataset.email}`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'dismiss-reset-token') {
+      state.latestResetToken = null;
+      render();
+    }
+
+    if (action === 'change-password') {
+      modal(
+        'Change password',
+        `<form data-form="change-password" class="auth-form">
+          <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+          <label>New password (min 8 characters)<input name="newPassword" type="password" autocomplete="new-password" required minlength="8"></label>
+          <label>Confirm new password<input name="confirmPassword" type="password" autocomplete="new-password" required minlength="8"></label>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Update password</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'revoke-session') {
+      try {
+        await api.revokeSession(state.token, target.dataset.id);
+        state.sessions = (await api.listSessions(state.token)).items || [];
+        await refreshOperationsAndAudit();
+        toast('Session revoked');
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'revoke-other-sessions') {
+      try {
+        const res = await api.revokeOtherSessions(state.token);
+        state.sessions = (await api.listSessions(state.token)).items || [];
+        await refreshOperationsAndAudit();
+        toast(`Signed out ${res.revoked || 0} other session(s)`);
+        render();
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+
+    if (action === 'add-project-member') {
+      const projectName = target.dataset.project || state.selectedProject;
+      const activeMembers = state.members.filter((m) => m.status === 'active');
+      modal(
+        `Grant project access · ${projectName}`,
+        `<form data-form="add-project-member" class="auth-form">
+          <input type="hidden" name="project" value="${esc(projectName)}">
+          <label>Organization member<select name="userId">${activeMembers
+            .map((m) => `<option value="${esc(m.userId)}">${esc(m.displayName)} (${esc(m.email)} · org:${esc(m.role)})</option>`)
+            .join('')}</select></label>
+          <label>Project role<select name="role"><option value="developer">developer</option><option value="operator">operator</option><option value="viewer">viewer</option><option value="admin">admin</option></select></label>
+          <div class="form-error" hidden></div>
+          <button class="button primary" type="submit">Grant access</button>
+        </form>`,
+        '<button class="button" data-action="close-modal">Cancel</button>',
+      );
+    }
+
+    if (action === 'remove-project-member') {
+      try {
+        await api.deleteProjectMember(state.token, target.dataset.project, target.dataset.userid);
+        await loadProjectResources(target.dataset.project);
+        await refreshOperationsAndAudit();
+        toast('Project membership revoked');
         render();
       } catch (error) {
         toast(error.message);

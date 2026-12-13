@@ -6,11 +6,28 @@ export function loginScreen(state) {
     return `<main class="auth-screen"><section class="auth-card"><div class="eyebrow">ARCHON AI / FIRST-RUN SETUP</div><h1>Claim your control plane owner account</h1><p>No users exist in this Archon installation yet. Create the initial owner account to initialize your SQLite-backed control plane.</p><form data-form="bootstrap" class="auth-form"><label>Display name<input name="displayName" type="text" required placeholder="Alex Rivera"></label><label>Username<input name="username" type="text" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="alex"></label><label>Email<input name="email" type="email" autocomplete="email" required placeholder="alex@company.com"></label><label>Password (min 8 characters)<input name="password" type="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters"></label>${state.authError ? `<div class="form-error" role="alert">${esc(state.authError)}</div>` : ''}<div class="auth-actions"><button class="button primary" type="submit">${state.authLoading ? 'Creating owner…' : 'Create owner account'}</button></div></form><div class="demo-creds"><strong>First-run security</strong><span>This setup form locks automatically as soon as the first owner account is created.</span><span>Persistence: <code>${esc(boot.persistence || 'sqlite')}</code> · Vault: <code>${esc(boot.vaultMode || 'ephemeral-local')}</code></span></div></section></main>`;
   }
 
+  const canRegister = boot.registrationEnabled !== false;
+  const view = state.authView === 'register' && canRegister ? 'register' : state.authView === 'reset' ? 'reset' : 'login';
+
+  const tabs = `<div class="auth-tabs" role="tablist">
+    <button type="button" class="auth-tab ${view === 'login' ? 'active' : ''}" data-action="switch-auth-view" data-view="login">Sign in</button>
+    ${canRegister ? `<button type="button" class="auth-tab ${view === 'register' ? 'active' : ''}" data-action="switch-auth-view" data-view="register">Create account</button>` : ''}
+    <button type="button" class="auth-tab ${view === 'reset' ? 'active' : ''}" data-action="switch-auth-view" data-view="reset">Reset password</button>
+  </div>`;
+
+  if (view === 'register') {
+    return `<main class="auth-screen"><section class="auth-card"><div class="eyebrow">ARCHON AI / SELF-SERVICE SIGNUP</div><h1>Create your Archon workspace</h1><p>Register a personal owner account and isolated organization to manage projects, vector stores, and AI gateways.</p>${tabs}<form data-form="register" class="auth-form"><label>Display name<input name="displayName" type="text" required placeholder="Maya Lin"></label><label>Organization name<input name="organizationName" type="text" placeholder="Maya AI Lab"></label><label>Email<input name="email" type="email" autocomplete="email" required placeholder="maya@example.com"></label><label>Username (optional lowercase slug)<input name="username" type="text" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="maya"></label><label>Password (min 8 characters)<input name="password" type="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters"></label>${state.authError ? `<div class="form-error" role="alert">${esc(state.authError)}</div>` : ''}<div class="auth-actions"><button class="button primary" type="submit">${state.authLoading ? 'Creating workspace…' : 'Create workspace'}</button></div></form></section></main>`;
+  }
+
+  if (view === 'reset') {
+    return `<main class="auth-screen"><section class="auth-card"><div class="eyebrow">ARCHON AI / ACCOUNT RECOVERY</div><h1>Reset your password</h1><p>Enter a one-time reset token issued by your organization administrator along with a new password.</p>${tabs}<form data-form="reset-password" class="auth-form"><label>One-time reset token<input name="token" type="text" required placeholder="archon_rst_..."></label><label>New password (min 8 characters)<input name="newPassword" type="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters"></label>${state.authError ? `<div class="form-error" role="alert">${esc(state.authError)}</div>` : ''}<div class="auth-actions"><button class="button primary" type="submit">${state.authLoading ? 'Updating password…' : 'Update password'}</button></div></form><div class="demo-creds"><strong>Need a reset token?</strong><span>Ask an organization owner or admin to generate a 15-minute recovery token from Admin panel → Organization members.</span></div></section></main>`;
+  }
+
   const demoSection = boot.demoMode
     ? `<div class="demo-creds"><strong>Demo testing account</strong><span>Username: <code>demo</code> (or <code>demo@archon.dev</code>)</span><span>Password: <code>demo1234</code></span></div>`
     : '';
 
-  return `<main class="auth-screen"><section class="auth-card"><div class="eyebrow">ARCHON AI / CONTROL PLANE</div><h1>Sign in to your AI infrastructure</h1><p>Connect to your Archon API to manage projects, vector backends, storage buckets, secrets, API keys, and audit events.</p><form data-form="login" class="auth-form"><label>Username or Email<input name="email" type="text" autocomplete="username" required placeholder="${boot.demoMode ? 'demo or demo@archon.dev' : 'admin@archon.local'}"></label><label>Password<input name="password" type="password" autocomplete="current-password" required placeholder="${boot.demoMode ? 'demo1234' : 'Enter password'}"></label>${state.authError ? `<div class="form-error" role="alert">${esc(state.authError)}</div>` : ''}<div class="auth-actions"><button class="button primary" type="submit">${state.authLoading ? 'Signing in…' : 'Sign in'}</button>${boot.demoMode ? `<button class="button" type="button" data-action="fill-demo">Fill demo credentials</button>` : ''}</div></form>${demoSection}</section></main>`;
+  return `<main class="auth-screen"><section class="auth-card"><div class="eyebrow">ARCHON AI / CONTROL PLANE</div><h1>Sign in to your AI infrastructure</h1><p>Connect to your Archon API to manage projects, vector backends, storage buckets, secrets, API keys, and audit events.</p>${tabs}<form data-form="login" class="auth-form"><label>Username or Email<input name="email" type="text" autocomplete="username" required placeholder="${boot.demoMode ? 'demo or demo@archon.dev' : 'admin@archon.local'}"></label><label>Password<input name="password" type="password" autocomplete="current-password" required placeholder="${boot.demoMode ? 'demo1234' : 'Enter password'}"></label>${state.authError ? `<div class="form-error" role="alert">${esc(state.authError)}</div>` : ''}<div class="auth-actions"><button class="button primary" type="submit">${state.authLoading ? 'Signing in…' : 'Sign in'}</button>${boot.demoMode ? `<button class="button" type="button" data-action="fill-demo">Fill demo credentials</button>` : ''}</div></form>${demoSection}</section></main>`;
 }
 
 function parseCpuToCores(val) {
@@ -186,5 +203,23 @@ function projectDetail(state, project) {
         }
       </div>
     </section>
-  </div>`;
+  </div>
+  <section class="panel" style="margin-top:18px">
+    <div class="panel-heading"><div><h2>Project access &amp; RBAC members</h2><p>Organization owners and admins have workspace-wide access. Operators, developers, and viewers require explicit project membership.</p></div>${['owner', 'admin'].includes(state.user?.Role) ? `<button class="button small primary" data-action="add-project-member" data-project="${esc(name)}">＋ Grant project access</button>` : ''}</div>
+    ${
+      state.projectMembers.length
+        ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Member</th><th>Email</th><th>Project role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${state.projectMembers
+            .map(
+              (m) => `<tr>
+                <td><strong>${esc(m.displayName || m.username)}</strong><small class="table-sub">@${esc(m.username || '')}</small></td>
+                <td class="muted">${esc(m.email || '')}</td>
+                <td><span class="tag">${esc(m.role)}</span></td>
+                <td>${status(m.status || 'active')}</td>
+                <td>${['owner', 'admin'].includes(state.user?.Role) ? `<button class="button small danger" data-action="remove-project-member" data-project="${esc(name)}" data-userid="${esc(m.userId)}">Revoke</button>` : '<span class="muted">—</span>'}</td>
+              </tr>`,
+            )
+            .join('')}</tbody></table></div>`
+        : `<div class="empty-state"><h3>No explicit project grants yet</h3><p>Grant project access to developers, operators, or viewers in your organization.</p></div>`
+    }
+  </section>`;
 }
