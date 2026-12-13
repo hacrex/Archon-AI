@@ -103,9 +103,10 @@ func (c PublisherConfig) NextRetryDelay(attempts int) time.Duration {
 // Publisher drains outbox_events with SELECT ... FOR UPDATE SKIP LOCKED so
 // multiple replicas can run concurrently without double-delivering a batch.
 type Publisher struct {
-	db     *sql.DB
-	sink   Sink
-	config PublisherConfig
+	db      *sql.DB
+	sink    Sink
+	config  PublisherConfig
+	metrics *Metrics
 }
 
 func NewPublisher(db *sql.DB, sink Sink, config PublisherConfig) (*Publisher, error) {
@@ -115,7 +116,15 @@ func NewPublisher(db *sql.DB, sink Sink, config PublisherConfig) (*Publisher, er
 	if sink == nil {
 		sink = LogSink
 	}
-	return &Publisher{db: db, sink: sink, config: config.withDefaults()}, nil
+	return &Publisher{db: db, sink: sink, config: config.withDefaults(), metrics: &Metrics{}}, nil
+}
+
+// Metrics returns the publisher's live backlog and delivery counters.
+func (p *Publisher) Metrics() *Metrics {
+	if p == nil {
+		return nil
+	}
+	return p.metrics
 }
 
 // Run polls until ctx is cancelled. It returns when the context ends; the
@@ -173,11 +182,13 @@ func (p *Publisher) DrainOnce(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("iterate outbox events: %w", err)
 	}
 	_ = rows.Close()
+	p.metrics.setBacklog(uint64(len(events)))
 
 	published := 0
 	for _, event := range events {
 		attempts := event.Attempts + 1
 		if err := p.sink.Publish(ctx, event); err != nil {
+			p.metrics.observeFailure()
 			if publishErr := p.recordFailure(ctx, tx, event.ID, attempts, err); publishErr != nil {
 				return published, publishErr
 			}
@@ -187,6 +198,7 @@ func (p *Publisher) DrainOnce(ctx context.Context) (int, error) {
 			return published, fmt.Errorf("mark outbox event %d published: %w", event.ID, err)
 		}
 		published++
+		p.metrics.observePublished()
 	}
 	if err := tx.Commit(); err != nil {
 		return published, fmt.Errorf("commit outbox drain: %w", err)
