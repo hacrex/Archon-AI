@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Archon AI self-hostable AI cloud platform — control plane dashboard" />
+    <meta property="og:title" content="Archon AI Control Plane" />
+    <meta property="og:description" content="Archon AI self-hostable AI cloud platform — control plane dashboard" />
     <title>Archon AI Control Plane</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
@@ -26,16 +28,22 @@
           <div class="nav-label">OPERATE</div>
           <a href="#/overview" data-route="overview"><span class="nav-icon">▦</span>Overview</a>
           <a href="#/projects" data-route="projects"><span class="nav-icon">◇</span>Projects</a>
-          <a href="#/resources" data-route="resources"><span class="nav-icon">◈</span>Resources</a>
+          <div class="nav-label">BUILD</div>
+          <a href="#/databases" data-route="databases"><span class="nav-icon">◈</span>Databases</a>
+          <a href="#/storage" data-route="storage"><span class="nav-icon">▤</span>Storage</a>
+          <a href="#/functions" data-route="functions"><span class="nav-icon">✦</span>Functions</a>
+          <a href="#/models" data-route="models"><span class="nav-icon">◎</span>Models</a>
+          <div class="nav-label">INFRASTRUCTURE</div>
+          <a href="#/resources" data-route="resources"><span class="nav-icon">▤</span>Resources</a>
           <a href="#/operations" data-route="operations"><span class="nav-icon">↗</span>Operations</a>
           <div class="nav-label">GOVERN</div>
-          <a href="#/admin" data-route="admin"><span class="nav-icon">◎</span>Admin panel</a>
+          <a href="#/admin" data-route="admin"><span class="nav-icon">♙</span>Admin panel</a>
           <a href="#/audit" data-route="audit"><span class="nav-icon">≡</span>Audit log</a>
           <a href="#/settings" data-route="settings"><span class="nav-icon">⚙</span>Settings</a>
         </nav>
         <div class="sidebar-foot">
           <div class="connection-pill"><span class="status-dot"></span><span><b>Local control plane</b><small>API connected · preview</small></span></div>
-          <a class="docs-link" href="../docs/student-k3s-setup.md"><span>↗</span> Student K3s setup</a>
+          <a class="docs-link" href="/docs/student-k3s-setup.md"><span>↗</span> Student K3s setup</a>
           <button class="user-card" type="button" data-action="user"><span class="avatar">HC</span><span><b>hacrex</b><small>Owner</small></span><span class="chevron">⌄</span></button>
         </div>
       </aside>

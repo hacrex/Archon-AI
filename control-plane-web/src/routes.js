@@ -1,16 +1,368 @@
-import { pageHead, status, allocationBar } from './components.js';
+import { pageHead, status, esc, formatTimeAgo } from './components.js';
 
-const icon = { Project: '◇', DatabaseInstance: '◈', AgentFunction: '✦' };
+const icon = { Project: '◇', DatabaseInstance: '◈', StorageBucket: '▤', AgentFunction: '✦', ModelEndpoint: '◎' };
 
-export function overview(state) { return `${pageHead('ORGANIZATION / HACREX LAB', 'Control plane overview', 'Operate the infrastructure behind your AI applications. One local organization, one development project.', 'new-project')}<div class="stat-grid"><div class="stat-card"><div class="stat-label">Projects</div><div class="stat-value">01</div><div class="stat-meta good">↑ 1 active project</div></div><div class="stat-card"><div class="stat-label">Resources</div><div class="stat-value">02</div><div class="stat-meta good">2 ready · 1 planned</div></div><div class="stat-card"><div class="stat-label">Control plane</div><div class="stat-value">99.9%</div><div class="stat-meta good">API connected · local</div></div><div class="stat-card"><div class="stat-label">Data plane</div><div class="stat-value">WARN</div><div class="stat-meta warn">K3s not connected</div></div></div><div class="dashboard-grid"><section class="panel"><div class="panel-heading"><div><h2>System health</h2><p>Control-plane and data-plane status are shown separately.</p></div><a class="panel-link" href="#/operations">View operations ↗</a></div><div class="health-split"><div class="health-card"><h3>Control plane</h3><div class="health-title"><span class="health-dot"></span>Operational</div><p>API, PostgreSQL, and local monitor are responding.</p><div class="meter"><span style="width:92%"></span></div><div class="meter-label"><span>Availability</span><b>99.9%</b></div></div><div class="health-card"><h3>Data plane</h3><div class="health-title"><span class="health-dot amber"></span>Needs connection</div><p>Connect a K3s cluster to provision infrastructure resources.</p><div class="meter"><span class="amber" style="width:34%"></span></div><div class="meter-label"><span>Cluster readiness</span><b>1 / 3 checks</b></div></div></div></section><section class="panel"><div class="panel-heading"><div><h2>Student profile</h2><p>Enthusiast / K3s practice tier</p></div><span class="tag">LOCAL</span></div><div class="capacity-card"><div class="capacity-top"><strong>Host capacity</strong><span>Preview reading</span></div><div class="capacity-grid"><div><div class="capacity-value">6 / 8 GB</div><div class="capacity-label">Memory</div></div><div><div class="capacity-value">6 cores</div><div class="capacity-label">CPU</div></div><div><div class="capacity-value">0 / 1 GB</div><div class="capacity-label">Graphics</div></div></div><div class="meter"><span class="amber" style="width:75%"></span></div><div class="meter-label"><span>Below recommended RAM</span><b>Needs attention</b></div></div></section><section class="panel"><div class="panel-heading"><div><h2>Resources</h2><p>Local preview resources in the selected project.</p></div><a class="panel-link" href="#/resources">View all ↗</a></div><div class="resource-list">${state.resources.map(r => `<a class="resource-row" href="#/resources"><span class="resource-icon">${icon[r.type] || '◈'}</span><span><strong>${r.name}</strong><small>${r.type} · ${r.detail}</small></span>${status(r.status)}</a>`).join('')}</div></section><section class="panel"><div class="panel-heading"><div><h2>Recent activity</h2><p>Latest control-plane events.</p></div><a class="panel-link" href="#/audit">Audit log ↗</a></div><div class="activity-list"><div class="activity-item"><span class="activity-icon">✓</span><div class="activity-copy"><strong>DatabaseInstance docs-index is Ready</strong><small>Preview event · 14 min ago</small></div></div><div class="activity-item"><span class="activity-icon">!</span><div class="activity-copy"><strong>K3s connection is incomplete</strong><small>Action required · check student setup</small></div></div></div></section></div>`; }
+export function overview(state) {
+  const projectCount = String(state.projects.length).padStart(2, '0');
+  const resourceCount = String(state.resources.length).padStart(2, '0');
+  const readyCount = state.resources.filter((r) => r.status === 'Ready').length;
+  const host = state.clusterStatus?.host || { totalMemoryGb: 8, usedMemoryGb: 2.4, cpuCores: 4, gpuMemoryGb: 0 };
+  const dataPlane = state.clusterStatus?.dataPlane || { connected: false, checksPassed: 1, checksTotal: 3 };
+  const memPct = Math.min(100, Math.round((host.usedMemoryGb / Math.max(host.totalMemoryGb, 1)) * 100));
+  const recentOps = state.operations.slice(0, 4);
+  const selectedName = state.selectedProject || state.projects[0]?.metadata?.name || 'none';
 
-export function projects() { return `${pageHead('OPERATE / PROJECTS', 'Projects', 'Organize environments, resources, capacity, and team access around an AI application.', 'new-project')}<div class="project-summary-grid"><div class="summary-card"><span class="summary-icon">◇</span><div><b>01</b><small>Active project</small></div></div><div class="summary-card"><span class="summary-icon blue">◈</span><div><b>02</b><small>Managed resources</small></div></div><div class="summary-card"><span class="summary-icon amber">▥</span><div><b>47%</b><small>Memory allocated</small></div></div><div class="summary-card"><span class="summary-icon">⌁</span><div><b>LOCAL</b><small>Deployment profile</small></div></div></div><div class="project-layout"><section class="panel"><div class="panel-heading"><div><h2>Project inventory</h2><p>Project state and capacity at a glance.</p></div><span class="tag">1 organization</span></div><div class="project-card active"><div class="project-card-head"><div class="project-title"><span class="project-icon large">SB</span><div><h3>support-bot</h3><p>development · local region · owned by hacrex</p></div></div>${status('Ready')}</div><div class="project-card-metrics"><div><span>Resources</span><b>2 ready</b><small>1 planned</small></div><div><span>CPU</span><b>0.5 / 2 cores</b><small>25% allocated</small></div><div><span>Memory</span><b>1 / 2 GiB</b><small>47% allocated</small></div><div><span>Storage</span><b>20 / 50 GiB</b><small>40% allocated</small></div></div><div class="project-card-footer"><span class="tag">Phase 1 local</span><a class="panel-link" href="#/resources/allocation">Manage allocation ↗</a><a class="panel-link" href="#/resources">View resources ↗</a></div></div></section><section class="panel"><div class="panel-heading"><div><h2>Project capacity</h2><p>Desired allocation against the local profile.</p></div><span class="tag">PREVIEW</span></div>${allocationBar('CPU', .5, 2, 'cores')}${allocationBar('Memory', 1, 2, 'GiB')}${allocationBar('Storage', 20, 50, 'GiB')}<div class="allocation-note"><span>!</span><p>GPU capacity is unavailable on this host. CPU-only practice remains supported.</p></div></section></div><section class="panel"><div class="panel-heading"><div><h2>Projects</h2><p>Search and filter organization projects.</p></div></div><div class="filter-row"><input class="filter-input" placeholder="Search projects" aria-label="Search projects"/><button class="button small">All environments⌄</button><button class="button small">Owner⌄</button></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Environment</th><th>Resources</th><th>Allocation</th><th>Owner</th><th>Status</th></tr></thead><tbody><tr><td><a class="table-link" href="#/resources">support-bot</a></td><td><span class="tag">development</span></td><td>2 ready · 1 planned</td><td>1 / 2 GiB memory</td><td>hacrex</td><td>${status('Ready')}</td></tr></tbody></table></div></section>`; }
+  return `${pageHead(`ORGANIZATION / ${state.settings.organizationName.toUpperCase()}`, 'Control plane overview', `Build and operate AI databases, storage buckets, agent functions, and models for ${selectedName}.`, 'new-project')}
+  <div class="stat-grid">
+    <div class="stat-card"><div class="stat-label">Projects</div><div class="stat-value num">${projectCount}</div><div class="stat-meta good">↑ ${state.projects.length} active ${state.projects.length === 1 ? 'project' : 'projects'}</div></div>
+    <div class="stat-card"><div class="stat-label">Databases & Storage</div><div class="stat-value num">${String(state.databases.length + state.buckets.length).padStart(2, '0')}</div><div class="stat-meta good">${state.databases.length} databases · ${state.buckets.length} buckets</div></div>
+    <div class="stat-card"><div class="stat-label">Functions & Models</div><div class="stat-value num">${String(state.functions.length + state.models.length).padStart(2, '0')}</div><div class="stat-meta good">${state.functions.length} functions · ${state.models.length} models</div></div>
+    <div class="stat-card"><div class="stat-label">Data plane</div><div class="stat-value">${dataPlane.connected ? 'READY' : 'LOCAL'}</div><div class="stat-meta ${dataPlane.connected ? 'good' : 'warn'}">${readyCount}/${resourceCount} resources ready</div></div>
+  </div>
+  <section class="panel" style="margin-bottom:18px">
+    <div class="panel-heading"><div><h2>Build AI backend services</h2><p>Create databases, object storage buckets, agent functions, and model endpoints in <strong class="mono">${esc(selectedName)}</strong>.</p></div><a class="panel-link" href="#/resources">All resources ↗</a></div>
+    <div class="service-quick-grid">
+      <div class="service-quick-card">
+        <div class="service-quick-top"><span class="summary-icon blue">◈</span><span class="tag">${state.databases.length} active</span></div>
+        <h3>Vector & SQL Databases</h3>
+        <p>Provision Qdrant, pgvector, Chroma, Weaviate, or Milvus instances and browse records.</p>
+        <div class="row-actions"><button class="button small primary" data-action="new-database">＋ Create database</button><a class="button small" href="#/databases">Open</a></div>
+      </div>
+      <div class="service-quick-card">
+        <div class="service-quick-top"><span class="summary-icon">▤</span><span class="tag">${state.buckets.length} buckets</span></div>
+        <h3>Object Storage</h3>
+        <p>Create buckets, upload files or prompts, and issue HMAC-SHA256 signed URLs.</p>
+        <div class="row-actions"><button class="button small primary" data-action="new-bucket">＋ Create storage</button><a class="button small" href="#/storage">Browse</a></div>
+      </div>
+      <div class="service-quick-card">
+        <div class="service-quick-top"><span class="summary-icon amber">✦</span><span class="tag">${state.functions.length} deployed</span></div>
+        <h3>Agent Functions</h3>
+        <p>Deploy Python/Node agent runtimes bound to your vector stores, buckets, and models.</p>
+        <div class="row-actions"><button class="button small primary" data-action="new-function">＋ Deploy function</button><a class="button small" href="#/functions">Invoke</a></div>
+      </div>
+      <div class="service-quick-card">
+        <div class="service-quick-top"><span class="summary-icon">◎</span><span class="tag">${state.models.length} aliases</span></div>
+        <h3>Model Gateway</h3>
+        <p>Connect Ollama, vLLM, or OpenAI-compatible endpoints with token accounting.</p>
+        <div class="row-actions"><button class="button small primary" data-action="new-model">＋ Connect model</button><a class="button small" href="#/models">Test</a></div>
+      </div>
+    </div>
+  </section>
+  <div class="dashboard-grid">
+    <section class="panel">
+      <div class="panel-heading"><div><h2>System health</h2><p>Control-plane and data-plane status are shown separately.</p></div><a class="panel-link" href="#/operations">View operations ↗</a></div>
+      <div class="health-split">
+        <div class="health-card"><h3>Control plane</h3><div class="health-title"><span class="health-dot"></span>Operational</div><p>Node.js API and in-memory control plane store are responding.</p><div class="meter"><span style="width:99%"></span></div><div class="meter-label"><span>Availability</span><b class="num">99.9%</b></div></div>
+        <div class="health-card"><h3>Data plane</h3><div class="health-title"><span class="health-dot ${dataPlane.connected ? '' : 'amber'}"></span>${dataPlane.connected ? 'Connected' : 'Needs connection'}</div><p>${dataPlane.connected ? `Cluster endpoint: ${esc(dataPlane.endpoint)}` : 'Connect a K3s cluster to reconcile workloads beyond local preview.'}</p><div class="meter"><span class="${dataPlane.connected ? '' : 'amber'}" style="width:${Math.round((dataPlane.checksPassed / dataPlane.checksTotal) * 100)}%"></span></div><div class="meter-label"><span>Cluster readiness</span><b class="num">${dataPlane.checksPassed} / ${dataPlane.checksTotal} checks</b></div></div>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><div><h2>Host profile</h2><p>${esc(state.clusterStatus?.profile || 'Enthusiast / K3s practice tier')}</p></div><span class="tag">LIVE HOST</span></div>
+      <div class="capacity-card">
+        <div class="capacity-top"><strong>Host capacity</strong><span>${esc(host.platform || 'linux')}</span></div>
+        <div class="capacity-grid">
+          <div><div class="capacity-value num">${host.usedMemoryGb} / ${host.totalMemoryGb} GB</div><div class="capacity-label">Memory</div></div>
+          <div><div class="capacity-value num">${host.cpuCores} cores</div><div class="capacity-label">CPU</div></div>
+          <div><div class="capacity-value num">${host.gpuMemoryGb} / 1 GB</div><div class="capacity-label">Graphics</div></div>
+        </div>
+        <div class="meter"><span class="${host.totalMemoryGb < 8 ? 'amber' : ''}" style="width:${memPct}%"></span></div>
+        <div class="meter-label"><span>${host.totalMemoryGb >= 8 ? 'Meets 8 GB practice baseline' : 'Below 8 GB recommended RAM'}</span><button class="panel-link link-btn" data-action="run-cluster-check">Run check ↗</button></div>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><div><h2>Resources</h2><p>Authenticated resources for ${esc(selectedName)}.</p></div><a class="panel-link" href="#/resources">View all ↗</a></div>
+      <div class="resource-list">
+        ${
+          state.resources.length
+            ? state.resources
+                .map(
+                  (r) => `<a class="resource-row" href="#/resources"><span class="resource-icon">${icon[r.type] || '◈'}</span><span><strong>${esc(r.name)}</strong><small>${esc(r.type)} · ${esc(r.detail)}</small></span>${status(r.status)}</a>`,
+                )
+                .join('')
+            : `<div class="empty-state"><h3>No resources yet</h3><p>Create a project or database instance to populate your inventory.</p></div>`
+        }
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><div><h2>Recent activity</h2><p>Latest control-plane operations.</p></div><a class="panel-link" href="#/audit">Audit log ↗</a></div>
+      <div class="activity-list">
+        ${
+          recentOps.length
+            ? recentOps
+                .map(
+                  (op) => `<div class="activity-item"><span class="activity-icon">${op.status === 'Ready' ? '✓' : '!'}</span><div class="activity-copy"><strong>${esc(op.action)}</strong><small>${esc(op.message)} · ${formatTimeAgo(op.createdAt)}</small></div></div>`,
+                )
+                .join('')
+            : `<div class="muted">No operations recorded yet.</div>`
+        }
+      </div>
+    </section>
+  </div>`;
+}
 
-export function resources(state) { const allocation = state.subroute === 'allocation'; return `${pageHead('OPERATE / RESOURCES', allocation ? 'Resource allocation' : 'Resources', allocation ? 'Manage CPU, memory, storage, and GPU requests and limits for the selected project.' : 'Inspect desired state, observed status, capacity, and lifecycle events across the selected project.', 'new-resource')}<div class="resource-tabs"><a class="${allocation ? '' : 'active'}" href="#/resources">Inventory</a><a class="${allocation ? 'active' : ''}" href="#/resources/allocation">Allocation</a></div>${allocation ? allocationView(state) : inventoryView(state)}`; }
-function allocationView(state) { return `<section class="panel"><div class="panel-heading"><div><h2>Resource allocations</h2><p>Requests reserve capacity; limits cap runtime usage.</p></div><button class="button small" data-action="allocation-policy">Allocation policy</button></div><div class="table-wrap"><table class="data-table allocation-table"><thead><tr><th>Resource</th><th>CPU request / limit</th><th>Memory request / limit</th><th>Storage</th><th>GPU</th><th></th></tr></thead><tbody>${state.allocations.map((a, i) => `<tr><td><strong>${a.resource}</strong><small class="table-sub">${a.kind}</small></td><td>${a.cpu}</td><td>${a.memory}</td><td>${a.storage}</td><td>${a.gpu}</td><td><button class="button small" data-action="edit-allocation" data-index="${i}">Edit</button></td></tr>`).join('')}</tbody></table></div><div class="allocation-footnote"><span>ⓘ</span> Allocation edits are local preview state until the resource API and authorization layer are connected.</div></section>`; }
-function inventoryView(state) { const loading = state.databasesLoading || state.projectsLoading; const message = state.databasesError ? `<div class="form-error" role="alert">${state.databasesError}</div>` : loading ? '<div class="empty-state"><h3>Loading resources</h3><p>Reading projects and DatabaseInstances from the authenticated API.</p></div>' : !state.resources.length ? '<div class="empty-state"><h3>No resources found</h3><p>Create a project, then add a DatabaseInstance through the API.</p></div>' : ''; return `<div class="planned-banner"><span>◌</span><div><strong>Resource catalog is expanding</strong>Projects and DatabaseInstances are loaded from the authenticated API. Agent runtimes, model gateways, and GPU workloads remain planned until their APIs ship.</div></div><section class="panel"><div class="filter-row"><input class="filter-input" placeholder="Search resources" aria-label="Search resources"/><button class="button small">All types⌄</button><button class="button small">All statuses⌄</button><a class="button small" href="#/resources/allocation">Manage allocation ↗</a></div>${message}<div class="table-wrap"><table class="data-table"><thead><tr><th>Resource</th><th>Kind</th><th>Desired state</th><th>Observed state</th><th>Allocation</th><th>Last update</th></tr></thead><tbody>${state.resources.map(r => `<tr><td>${r.name}</td><td class="muted">${r.type}</td><td>${r.status === 'Planned' ? 'Planned' : 'Applied'}</td><td>${status(r.status)}</td><td>${r.status === 'Ready' ? '500m · 1 GiB' : 'Not allocated'}</td><td class="muted">${r.status === 'Ready' ? 'API response' : 'Not deployed'}</td></tr>`).join('')}</tbody></table></div></section>`; }
+export function resources(state) {
+  const allocation = state.subroute === 'allocation';
+  const activeProject = state.selectedProject || state.projects[0]?.metadata?.name || '';
+  return `${pageHead('OPERATE / RESOURCES', allocation ? 'Resource allocation' : 'Resources', allocation ? `Manage CPU, memory, storage, and GPU requests and limits for ${activeProject || 'the selected project'}.` : `Inspect desired state, observed status, and database instances for ${activeProject || 'your projects'}.`, 'new-resource')}
+  <div class="resource-tabs">
+    <a class="${allocation ? '' : 'active'}" href="#/resources">Inventory</a>
+    <a class="${allocation ? 'active' : ''}" href="#/resources/allocation">Allocation</a>
+  </div>
+  ${allocation ? allocationView(state) : inventoryView(state)}`;
+}
 
-export function operations() { return `${pageHead('OPERATE / OPERATIONS', 'Operations', 'Track reconciliations, capacity checks, and actions that change infrastructure.')}<section class="panel"><div class="panel-heading"><div><h2>Operation history</h2><p>Every mutation should be traceable to an actor and request ID.</p></div><span class="tag">LOCAL PREVIEW</span></div><div class="activity-list"><div class="activity-item"><span class="activity-icon">✓</span><div class="activity-copy"><strong>reconcile DatabaseInstance/docs-index</strong><small>Preview event · request req_01H… · 14 min ago</small></div>${status('Ready')}</div><div class="activity-item"><span class="activity-icon">!</span><div class="activity-copy"><strong>check cluster prerequisites</strong><small>Waiting · request req_01G… · 2 hours ago</small></div>${status('Pending')}</div></div></section>`; }
-export function admin(state) { const memberContent = state.membersError ? `<div class="form-error" role="alert">${state.membersError}</div>` : state.membersLoading ? '<div class="empty-state"><h3>Loading members</h3><p>Reading organization membership from the authenticated API.</p></div>' : !state.members.length ? '<div class="empty-state"><h3>No organization members</h3><p>Bootstrap an owner account before inviting additional members.</p></div>' : `<div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>${state.members.map((member) => `<tr><td>${member.displayName}</td><td class="muted">${member.email}</td><td><span class="tag">${member.role}</span></td><td>${status(member.status)}</td></tr>`).join('')}</tbody></table></div>`; return `${pageHead('GOVERN / ADMIN PANEL', 'Administration', 'Manage access, platform configuration, and privileged control-plane actions.')}<div class="admin-grid"><div class="admin-card"><div class="card-icon">♙</div><h3>Members & roles</h3><p>Organization membership is loaded from the authenticated API.</p></div><div class="admin-card"><div class="card-icon">⌁</div><h3>Clusters</h3><p>Connect K3s/Kubernetes data planes and review node capacity.</p><button class="button small" data-action="planned">Planned feature</button></div><div class="admin-card"><div class="card-icon">≡</div><h3>Audit & diagnostics</h3><p>Trace privileged actions and export redacted support diagnostics.</p><a class="button small" href="#/audit">Open audit log</a></div></div><section class="panel"><div class="panel-heading"><div><h2>Organization members</h2><p>Read-only membership view for the current organization.</p></div><span class="tag">API-BACKED</span></div>${memberContent}</section>`; }
-export function audit() { return `${pageHead('GOVERN / AUDIT', 'Audit log', 'A durable record of authentication, resource mutations, and privileged access.')}<section class="panel"><div class="empty-state"><div class="empty-mark">≡</div><h3>Audit storage is not connected</h3><p>Connect the authenticated control-plane event stream to populate this view; no placeholder activity is shown here.</p><button class="button small" data-action="planned">View implementation status</button></div></section>`; }
-export function settings() { return `${pageHead('GOVERN / SETTINGS', 'Settings', 'Configure the selected organization and project without exposing credentials.')}<section class="panel"><div class="settings-list"><div class="settings-row"><div><h3>Organization profile</h3><p>hacrex lab · local organization</p></div><button class="button small" data-action="planned">Edit</button></div><div class="settings-row"><div><h3>Project environment</h3><p>development · local</p></div><button class="button small" data-action="planned">Configure</button></div><div class="settings-row"><div><h3>Preview capabilities</h3><p>Show planned and preview features in the console</p></div><div class="switch on"><span></span></div></div></div></section>`; }
+function allocationView(state) {
+  return `<section class="panel">
+    <div class="panel-heading"><div><h2>Resource allocations</h2><p>Requests reserve capacity; limits cap runtime usage.</p></div><button class="button small" data-action="allocation-policy">Allocation policy</button></div>
+    <div class="table-wrap">
+      <table class="data-table allocation-table">
+        <thead><tr><th>Resource</th><th>CPU req / limit</th><th>Memory req / limit</th><th>Storage</th><th>GPU</th><th></th></tr></thead>
+        <tbody>
+          ${
+            state.allocations.length
+              ? state.allocations
+                  .map(
+                    (a) => `<tr>
+                      <td><strong>${esc(a.resource)}</strong><small class="table-sub">${esc(a.kind)}</small></td>
+                      <td class="num">${esc(a.requested?.cpu)} / ${esc(a.limit?.cpu)}</td>
+                      <td class="num">${esc(a.requested?.memory)} / ${esc(a.limit?.memory)}</td>
+                      <td class="num">${esc(a.requested?.storage || '—')}</td>
+                      <td class="num">${esc(a.requested?.gpu || '0')}</td>
+                      <td><button class="button small" data-action="edit-allocation" data-resource="${esc(a.resource)}">Edit</button></td>
+                    </tr>`,
+                  )
+                  .join('')
+              : `<tr><td colspan="6" class="muted">No allocations configured for this project yet. Create a DatabaseInstance to allocate capacity.</td></tr>`
+          }
+        </tbody>
+      </table>
+    </div>
+    <div class="allocation-footnote"><span>ⓘ</span> Changes are saved directly to the control-plane API for the active project.</div>
+  </section>`;
+}
+
+function inventoryView(state) {
+  const loading = state.databasesLoading || state.projectsLoading;
+  const query = state.filters.resourceQuery.toLowerCase();
+  const typeFilter = state.filters.resourceType;
+  const statusFilter = state.filters.resourceStatus;
+
+  const filtered = state.resources.filter((r) => {
+    const matchQ = !query || r.name.toLowerCase().includes(query) || r.detail.toLowerCase().includes(query);
+    const matchT = typeFilter === 'all' || r.type === typeFilter;
+    const matchS = statusFilter === 'all' || r.status.toLowerCase() === statusFilter.toLowerCase();
+    return matchQ && matchT && matchS;
+  });
+
+  const banner = state.settings.showPreviewCapabilities
+    ? `<div class="planned-banner"><span>◌</span><div><strong>Full backend catalog is live</strong>Databases, Storage Buckets, Agent Functions, and Model Endpoints are backed by the authenticated API. Use the BUILD sidebar section to inspect records, upload files, or test invocations.</div></div>`
+    : '';
+
+  const message = state.databasesError
+    ? `<div class="form-error" role="alert">${esc(state.databasesError)}</div>`
+    : loading
+      ? '<div class="empty-state"><h3>Loading resources</h3><p>Reading projects and backend resources from the authenticated API.</p></div>'
+      : '';
+
+  return `${banner}
+  <section class="panel">
+    <div class="filter-row">
+      <input class="filter-input" data-filter="resourceQuery" value="${esc(state.filters.resourceQuery)}" placeholder="Search resources" aria-label="Search resources" />
+      <select class="filter-select" data-filter="resourceType" aria-label="Filter resource type">
+        <option value="all" ${typeFilter === 'all' ? 'selected' : ''}>All types</option>
+        <option value="Project" ${typeFilter === 'Project' ? 'selected' : ''}>Project</option>
+        <option value="DatabaseInstance" ${typeFilter === 'DatabaseInstance' ? 'selected' : ''}>DatabaseInstance</option>
+        <option value="StorageBucket" ${typeFilter === 'StorageBucket' ? 'selected' : ''}>StorageBucket</option>
+        <option value="AgentFunction" ${typeFilter === 'AgentFunction' ? 'selected' : ''}>AgentFunction</option>
+        <option value="ModelEndpoint" ${typeFilter === 'ModelEndpoint' ? 'selected' : ''}>ModelEndpoint</option>
+      </select>
+      <select class="filter-select" data-filter="resourceStatus" aria-label="Filter resource status">
+        <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>All statuses</option>
+        <option value="Ready" ${statusFilter === 'Ready' ? 'selected' : ''}>Ready</option>
+        <option value="Pending" ${statusFilter === 'Pending' ? 'selected' : ''}>Pending</option>
+      </select>
+      <a class="button small" href="#/resources/allocation">Manage allocation ↗</a>
+    </div>
+    ${message}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Resource</th><th>Kind</th><th>Detail</th><th>Observed state</th><th>Last update</th><th>Actions</th></tr></thead>
+        <tbody>
+          ${
+            filtered.length
+              ? filtered
+                  .map(
+                    (r) => `<tr>
+                      <td><strong>${esc(r.name)}</strong></td>
+                      <td class="muted">${esc(r.type)}</td>
+                      <td class="muted">${esc(r.detail)}</td>
+                      <td>${status(r.status)}</td>
+                      <td class="muted num">${formatTimeAgo(r.updatedAt)}</td>
+                      <td><div class="row-actions">${r.route ? `<a class="button small" href="${esc(r.route)}">Open</a>` : ''}<button class="button small" data-action="view-yaml" data-kind="${esc(r.type)}" data-name="${esc(r.name)}">YAML</button>${r.type === 'DatabaseInstance' ? `<button class="button small danger" data-action="delete-database" data-name="${esc(r.name)}">Delete</button>` : ''}</div></td>
+                    </tr>`,
+                  )
+                  .join('')
+              : `<tr><td colspan="6" class="muted">No matching resources found.</td></tr>`
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
+export function operations(state) {
+  const statusFilter = state.filters.operationsStatus;
+  const items = state.operations.filter((op) => statusFilter === 'all' || op.status.toLowerCase() === statusFilter.toLowerCase());
+
+  return `${pageHead('OPERATE / OPERATIONS', 'Operations', 'Track reconciliations, cluster prerequisite checks, and actions that change infrastructure.', 'run-cluster-check')}
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Operation history</h2><p>Every mutation is traceable to an actor and request ID.</p></div>
+      <div class="filter-row" style="margin:0">
+        <select class="filter-select" data-filter="operationsStatus" aria-label="Filter operations status">
+          <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>All statuses</option>
+          <option value="Ready" ${statusFilter === 'Ready' ? 'selected' : ''}>Ready</option>
+          <option value="Pending" ${statusFilter === 'Pending' ? 'selected' : ''}>Pending</option>
+        </select>
+      </div>
+    </div>
+    <div class="activity-list">
+      ${
+        items.length
+          ? items
+              .map(
+                (op) => `<div class="activity-item"><span class="activity-icon">${op.status === 'Ready' ? '✓' : '!'}</span><div class="activity-copy"><strong>${esc(op.action)}</strong><small>${esc(op.message)} · actor ${esc(op.actorEmail)} · request <code class="mono">${esc(op.requestId)}</code> · ${formatTimeAgo(op.createdAt)}</small></div>${status(op.status)}</div>`,
+              )
+              .join('')
+          : `<div class="empty-state"><h3>No operations matching filter</h3><p>Create a project, provision a database, or run cluster checks to record operations.</p></div>`
+      }
+    </div>
+  </section>`;
+}
+
+export function admin(state) {
+  const memberContent = state.membersError
+    ? `<div class="form-error" role="alert">${esc(state.membersError)}</div>`
+    : state.membersLoading
+      ? '<div class="empty-state"><h3>Loading members</h3><p>Reading organization membership from the authenticated API.</p></div>'
+      : `<div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${state.members
+          .map(
+            (member) => `<tr>
+              <td><strong>${esc(member.displayName)}</strong><small class="table-sub">@${esc(member.username || member.email.split('@')[0])}</small></td>
+              <td class="muted">${esc(member.email)}</td>
+              <td>
+                <select class="filter-select compact" data-member-role="${esc(member.userId)}" aria-label="Role for ${esc(member.email)}">
+                  ${['owner', 'admin', 'operator', 'developer', 'viewer']
+                    .map((r) => `<option value="${r}" ${member.role === r ? 'selected' : ''}>${r}</option>`)
+                    .join('')}
+                </select>
+              </td>
+              <td>${status(member.status)}</td>
+              <td><button class="button small" data-action="toggle-member-status" data-userid="${esc(member.userId)}" data-status="${esc(member.status)}">${member.status === 'active' ? 'Suspend' : 'Restore'}</button></td>
+            </tr>`,
+          )
+          .join('')}</tbody></table></div>`;
+
+  const apiKeyContent = state.apiKeys.length
+    ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Key name</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr></thead><tbody>${state.apiKeys
+        .map(
+          (k) => `<tr>
+            <td><strong>${esc(k.name)}</strong><small class="table-sub mono">${esc(k.id)}</small></td>
+            <td class="muted num">${formatTimeAgo(k.createdAt)}</td>
+            <td class="muted num">${k.lastUsedAt ? formatTimeAgo(k.lastUsedAt) : 'Never'}</td>
+            <td>${status(k.revokedAt ? 'Revoked' : 'Active')}</td>
+            <td>${k.revokedAt ? '' : `<button class="button small danger" data-action="revoke-api-key" data-id="${esc(k.id)}">Revoke</button>`}</td>
+          </tr>`,
+        )
+        .join('')}</tbody></table></div>`
+    : `<div class="empty-state"><h3>No API keys yet</h3><p>Create a personal bearer key for CLI or SDK automation.</p></div>`;
+
+  return `${pageHead('GOVERN / ADMIN PANEL', 'Administration', 'Manage organization members, API keys, data-plane checks, and audit diagnostics.', 'new-api-key')}
+  <div class="admin-grid">
+    <div class="admin-card"><div class="card-icon">♙</div><h3>Members & roles</h3><p>Invite team members, adjust RBAC roles, or suspend access.</p><button class="button small primary" data-action="invite-member">＋ Invite member</button></div>
+    <div class="admin-card"><div class="card-icon">⌁</div><h3>Clusters</h3><p>${state.settings.k3sConnected ? `Connected to ${esc(state.settings.k3sEndpoint)}` : 'Connect a K3s/Kubernetes data plane or run host checks.'}</p><button class="button small" data-action="connect-cluster">${state.settings.k3sConnected ? 'Manage cluster' : 'Connect cluster'}</button></div>
+    <div class="admin-card"><div class="card-icon">≡</div><h3>Audit & diagnostics</h3><p>Review all authentication and resource mutation records.</p><a class="button small" href="#/audit">Open audit log</a></div>
+  </div>
+  ${
+    state.latestApiKeyToken
+      ? `<div class="key-reveal"><div><strong>New API key created — copy it now (shown once)</strong><code class="mono">${esc(state.latestApiKeyToken)}</code></div><div class="row-actions"><button class="button small primary" data-action="copy-text" data-copy="${esc(state.latestApiKeyToken)}">Copy token</button><button class="button small" data-action="dismiss-key-token">Dismiss</button></div></div>`
+      : ''
+  }
+  <section class="panel" style="margin-bottom:18px">
+    <div class="panel-heading"><div><h2>Organization members</h2><p>Manage active accounts and roles in ${esc(state.settings.organizationName)}.</p></div><button class="button small" data-action="invite-member">＋ Invite member</button></div>
+    ${memberContent}
+  </section>
+  <section class="panel">
+    <div class="panel-heading"><div><h2>API keys</h2><p>Bearer credentials for CLI and automation clients.</p></div><button class="button small" data-action="new-api-key">＋ New API key</button></div>
+    ${apiKeyContent}
+  </section>`;
+}
+
+export function audit(state) {
+  const q = state.filters.auditQuery.toLowerCase();
+  const outcome = state.filters.auditOutcome;
+  const items = state.auditEvents.filter((e) => {
+    const matchO = outcome === 'all' || e.outcome === outcome;
+    const matchQ =
+      !q ||
+      e.eventType.toLowerCase().includes(q) ||
+      e.resourceId.toLowerCase().includes(q) ||
+      e.actorEmail.toLowerCase().includes(q) ||
+      e.summary.toLowerCase().includes(q);
+    return matchO && matchQ;
+  });
+
+  return `${pageHead('GOVERN / AUDIT', 'Audit log', 'A durable record of authentication, resource mutations, API keys, and membership changes.', 'export-audit')}
+  <section class="panel">
+    <div class="filter-row">
+      <input class="filter-input" data-filter="auditQuery" value="${esc(state.filters.auditQuery)}" placeholder="Search by event, actor, or resource" aria-label="Search audit events" />
+      <select class="filter-select" data-filter="auditOutcome" aria-label="Filter outcome">
+        <option value="all" ${outcome === 'all' ? 'selected' : ''}>All outcomes</option>
+        <option value="success" ${outcome === 'success' ? 'selected' : ''}>success</option>
+        <option value="failure" ${outcome === 'failure' ? 'selected' : ''}>failure</option>
+      </select>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Time</th><th>Event</th><th>Actor</th><th>Resource</th><th>Summary</th><th>Outcome</th></tr></thead>
+        <tbody>
+          ${
+            items.length
+              ? items
+                  .map(
+                    (e) => `<tr>
+                      <td class="muted num">${formatTimeAgo(e.timestamp)}</td>
+                      <td><span class="tag">${esc(e.eventType)}</span></td>
+                      <td>${esc(e.actorEmail)}</td>
+                      <td class="mono muted">${esc(e.resourceId || e.resourceType || '—')}</td>
+                      <td>${esc(e.summary)}</td>
+                      <td>${status(e.outcome)}</td>
+                    </tr>`,
+                  )
+                  .join('')
+              : `<tr><td colspan="6" class="muted">No audit events match the current filters.</td></tr>`
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>`;
+}
+
+export function settings(state) {
+  return `${pageHead('GOVERN / SETTINGS', 'Settings', 'Configure the selected organization and project defaults without exposing credentials.')}
+  <section class="panel">
+    <div class="settings-list">
+      <div class="settings-row">
+        <div><h3>Organization profile</h3><p>${esc(state.settings.organizationName)} · ${esc(state.settings.organizationId)}</p></div>
+        <button class="button small" data-action="edit-org-settings">Edit</button>
+      </div>
+      <div class="settings-row">
+        <div><h3>Default project environment & region</h3><p>${esc(state.settings.defaultEnvironment)} · ${esc(state.settings.defaultRegion)}</p></div>
+        <button class="button small" data-action="edit-env-settings">Configure</button>
+      </div>
+      <div class="settings-row">
+        <div><h3>Preview capabilities</h3><p>Show capability guidance banners in the console</p></div>
+        <button type="button" class="switch ${state.settings.showPreviewCapabilities ? 'on' : ''}" data-action="toggle-preview" role="switch" aria-checked="${state.settings.showPreviewCapabilities ? 'true' : 'false'}" aria-label="Toggle preview capabilities"><span></span></button>
+      </div>
+    </div>
+  </section>`;
+}

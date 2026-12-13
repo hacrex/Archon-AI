@@ -1,197 +1,72 @@
-# Archon AI Implementation TODO
+# Archon AI — Product Launch TODO
 
-**Goal:** Ship a reliable Phase 1 local vertical slice before expanding into Kubernetes, multiple engines, or enterprise features.
+This is the step-by-step launch checklist for the active Node.js control plane (`server.js` + `control-plane-web/`). Work through each step in order so every capability moves cleanly from **Local Preview** to **Launch Ready**.
 
-**Definition of done for Phase 1:** A developer can start Archon locally, create a Project, create a Qdrant DatabaseInstance, deploy the example Python agent, invoke it, inspect status/logs, and tear everything down without Kubernetes.
+---
 
-## 0. Repository and engineering foundation
+## Completed Baseline (Current Preview)
 
-- [x] Correct the Go module path and internal imports.
-- [x] Add Apache-2.0 license.
-- [x] Add core v1 resource schema document.
-- [x] Add PostgreSQL migrations for Projects, DatabaseInstances, and outbox events.
-- [x] Add Phase 1 local execution specification.
-- [x] Add baseline security, threat-modeling, monitoring, and incident-response guidance.
-- [x] Document the enthusiast/student self-hosting profile: 8 GB RAM, 2 CPU cores, 1 GB graphics memory, and single-node K3s practice guidance.
-- [x] Add a prerequisite-aware K3s installation script for the student profile.
-- [x] Add a local resource monitoring daemon with JSON status, health, and Prometheus metrics endpoints.
-- [x] Add GitHub Actions CI.
-  - [x] `go test ./...`
-  - [x] `go vet ./...`
-  - [x] `make fmt-check`
-  - [x] Helm lint/template validation
-  - [x] Python package checks
-  - [x] YAML and JSON schema validation
-- [x] Add a migration runner and `schema_migrations` table.
-- [x] Add dependency pinning and vulnerability scanning.
-- [x] Add a `NOTICE`/third-party attribution process.
+- [x] Express 5 REST API (`/v1/*`) + health endpoints (`/healthz`, `/livez`, `/readyz`, `/v1/version`).
+- [x] Session bearer authentication, API keys (create/revoke), and organization member/role management (`owner`, `admin`, `operator`, `developer`, `viewer`).
+- [x] `Project` CRUD with optimistic concurrency (`ETag` / `If-Match`) and idempotency keys.
+- [x] `DatabaseInstance` CRUD + in-memory Vector/Document Record Explorer (`#/databases`).
+- [x] `StorageBucket` + Object upload/preview/delete + HMAC-SHA256 signed `GET` URLs (`#/storage`).
+- [x] `AgentFunction` CRUD + simulated local preview invocation (`#/functions`).
+- [x] `ModelEndpoint` registry + deterministic local token accounting preview (`#/models`).
+- [x] Resource allocations, operations timeline, audit log + JSON export, cluster check UI, and organization settings.
 
-## 1. Core v1 API contract
+---
 
-- [x] Expand Go API types to match `docs/core-v1-resource-schema.md`.
-  - [x] Common metadata: UID, generation, labels, annotations.
-  - [x] Common status: phase, conditions, observed generation, message.
-  - [x] Project spec and quota types.
-  - [x] DatabaseInstance storage, backup, and network types.
-- [x] Add strict JSON decoding and unknown-field rejection.
-- [x] Add validation for names, environments, engines, plans, quantities, replicas, and shards.
-- [x] Define typed API errors with stable codes and field paths.
-- [x] Add request IDs and structured JSON logging.
-- [x] Add HTTP server timeouts and graceful shutdown.
-- [x] Add `/livez` and dependency-aware `/readyz`.
-- [x] Implement Project endpoints:
-  - [x] `POST /v1/projects`
-  - [x] `GET /v1/projects` with pagination (`limit`/`cursor`) and filtering (`phase`/`name`)
-  - [x] `GET /v1/projects/{project}`
-  - [x] `PATCH /v1/projects/{project}`
-  - [x] `DELETE /v1/projects/{project}`
-- [x] Implement DatabaseInstance endpoints:
-  - [x] `POST /v1/projects/{project}/databases`
-  - [x] `GET /v1/projects/{project}/databases/{name}`
-  - [x] `LIST /v1/projects/{project}/databases`
-  - [x] `PATCH /v1/projects/{project}/databases/{name}`
-  - [x] `DELETE /v1/projects/{project}/databases/{name}`
-- [x] Support idempotency keys for mutating requests.
-- [x] Add API unit tests.
-- [x] Add API handler and routing tests.
-- [x] Add PostgreSQL repository integration tests using testcontainers-go.
+## Step 1 — Durable Persistence & Secrets Vault
 
-## 2. PostgreSQL control plane
+Goal: Eliminate data loss on server restart and manage project credentials safely.
 
-- [x] Add a database package with bounded connection pooling.
-- [x] Implement Project repository methods.
-- [x] Implement DatabaseInstance repository methods.
-- [x] Enforce parent/child ownership and soft-deletion rules.
-- [x] Persist spec snapshots and status transitions.
-- [x] Increment generation on desired-state changes.
-- [x] Add optimistic concurrency/resource-version checks.
-- [x] Implement transactional outbox writes for every resource mutation.
-- [x] Add outbox publisher interface with retry/backoff behavior.
-- [x] Add database integration tests using disposable PostgreSQL.
-- [x] Document migration and rollback procedures.
+- [ ] **1.1 Persistent Control-Plane Store**: Replace in-memory `Map`/`Array` stores in `server.js` with durable database persistence (PostgreSQL via `pg`/Drizzle or disk/managed DB) for users, sessions, API keys, projects, databases, buckets, functions, models, allocations, operations, and audit logs.
+- [ ] **1.2 Project Secrets Vault**: Add encrypted-at-rest secrets CRUD (`/v1/projects/:name/secrets`) and UI (`#/secrets` or project settings) so LLM API keys and tool tokens are stored encrypted, write-only, and redacted from logs/audit events.
+- [ ] **1.3 Persistent Signing Key**: Require `ARCHON_STORAGE_SIGNING_SECRET` (or persist an auto-generated secret securely) so HMAC-SHA256 signed URLs survive restarts.
+- [ ] **1.4 First-Run Bootstrap Mode**: Gate seeded `demo` / `hacrex` accounts behind `ARCHON_DEMO_MODE=true` (local preview only) and support clean first-admin setup on fresh production installs.
 
-## 3. Local development runtime
+---
 
-- [x] Update Compose with pinned versions and health checks.
-- [x] Add a local PostgreSQL readiness check.
-- [x] Add a local Qdrant readiness check.
-- [x] Implement `archon dev` startup orchestration.
-  - [x] Create `.archon/` with mode `0700`.
-  - [x] Start required Compose services.
-  - [x] Apply migrations.
-  - [x] Start the API.
-  - [x] Poll `/livez` and `/readyz` with a bounded timeout.
-  - [x] Write PID and context metadata.
-- [x] Implement `archon dev down` cleanup behavior.
-- [x] Ensure startup failure cleans up child processes.
-- [x] Keep local services loopback-only by default.
-- [x] Add an end-to-end smoke test for startup and teardown.
+## Step 2 — Self-Service Onboarding & Security Hardening
 
-## 4. Qdrant DatabaseInstance adapter
+Goal: Make authentication, authorization, and multi-project access safe for real users.
 
-- [x] Define the engine adapter interface.
-- [x] Implement the Qdrant health client.
-- [x] Implement deterministic project/resource namespace derivation.
-- [x] Create the local collection/namespace during provisioning.
-- [x] Make collection creation idempotent through Qdrant PUT semantics.
-- [x] Record `Pending`, `Ready`, `Degraded`, and `Failed` conditions.
-- [x] Add bounded retries and exponential backoff.
-- [x] Add query/upsert/delete binding operations.
-- [x] Add Qdrant adapter conformance tests.
-- [x] Keep unsupported engines rejected in Phase 1 with typed errors.
+- [ ] **2.1 User Registration & Account Flows**: Add `POST /v1/auth/register`, password change/reset flows, and an onboarding wizard for creating the user's first organization and project (plus optional OAuth/OIDC).
+- [ ] **2.2 Project-Scoped Authorization (RBAC)**: Enforce project/organization membership checks on every `/v1/projects/:name/*` handler so users cannot read or mutate projects outside their scope (verify with IDOR tests).
+- [ ] **2.3 Rate Limiting & Abuse Protection**: Add per-IP and per-account rate limiting on `/v1/auth/login`, `/v1/auth/register`, and mutating `/v1/*` endpoints.
+- [ ] **2.4 Privileged Action Guards**: Require confirmation + audit reason on destructive actions (project/database/bucket deletion) and add active session listing/revocation in account settings.
 
-## 5. Python agent runtime
+---
 
-- [x] Finalize the agent manifest schema.
-- [x] Validate runtime, entrypoint, resources, triggers, and bindings.
-- [x] Implement local trusted-subprocess execution.
-  - [x] Temporary working directory.
-  - [x] Environment-variable allowlist.
-  - [x] Configurable timeout.
-  - [x] Captured stdout/stderr.
-  - [x] Request ID propagation.
-  - [x] Explicit trusted-code-only warning.
-- [x] Implement Python SDK request context.
-- [x] Implement vector binding client against managed Qdrant.
-- [x] Implement OpenAI-compatible model client.
-- [x] Implement streaming response handling.
-- [x] Add agent crash, timeout, and malformed-response handling.
-- [x] Add SDK tests and an example invocation test.
-- [x] Do not claim sandbox isolation until gVisor or microVM execution exists.
+## Step 3 — Live Data-Plane Adapters
 
-## 6. CLI and developer experience
+Goal: Connect control-plane resources to real engines, storage, model servers, and isolated runtimes.
 
-- [x] Replace command stubs with a command framework.
-- [x] Implement `archon init`.
-- [x] Implement `archon project create/get/delete`.
-- [x] Implement `archon db create/get/list/delete`.
-- [x] Implement `archon agent deploy/invoke/logs`.
-- [x] Implement `archon dev` and `archon dev down`.
-- [x] Add `--output json` for scripting.
-- [x] Add clear errors and non-zero exit codes.
-- [x] Add local context selection and API endpoint configuration.
-- [x] Add shell completion later, after command shapes stabilize.
+- [ ] **3.1 Live Vector Database Adapter**: Connect `DatabaseInstance` provisioning and `#/databases` record upsert/search/delete to real Qdrant (`ARCHON_QDRANT_URL`) and `pgvector` instances with health polling and `Ready`/`Degraded`/`Failed` status transitions.
+- [ ] **3.2 Durable Object Storage + Signed PUT**: Back `StorageBucket` and object bytes with S3/MinIO/SeaweedFS (or configurable filesystem volume for single-node self-hosting) and implement verified `PUT /objects/:project/:bucket` uploads for signed upload URLs.
+- [ ] **3.3 Live Model Gateway Proxy**: Route `/v1/projects/:name/models/:alias/test` and an OpenAI-compatible `/v1/chat/completions` gateway endpoint to real Ollama, vLLM, and OpenAI/Anthropic endpoints using Vault secrets, recording actual provider token counts and latency.
+- [ ] **3.4 Real Agent Function Runner**: Execute `AgentFunction`s in isolated worker processes/containers (with explicit timeout, CPU/memory limits, allowlisted env/secrets, captured logs, and gVisor/microVM support before claiming sandboxed isolation).
 
-## 7. Security baseline before public use
+---
 
-- [x] Add authentication to the API; login/logout, bearer middleware, password/session primitives, and migrations are implemented.
-- [x] Add project-scoped authorization; authenticated organization membership lookup and resource policy checks are implemented.
-- [x] Add API key lifecycle with hashed one-time-display bearer credentials and revocation.
-- [x] Add input size limits and bounded per-client rate limits.
-- [x] Keep PostgreSQL, Qdrant, and internal runtimes private by default.
-- [x] Redact secrets, prompts, signed URLs, and request bodies from logs.
-- [x] Add metadata-only audit events for authentication and resource mutations; sensitive payloads are excluded.
-- [x] Add default-deny egress policy abstraction with HTTPS host allowlists and private-IP blocking.
-- [x] Define the production sandbox boundary and retain trusted local execution as the only current mode.
-- [x] Add image signing, SBOM generation, and image scanning workflows.
-- [x] Run a cross-project and cross-organization authorization test suite.
+## Step 4 — Remaining AI Platform Modules
 
-## 8. Observability and operations
+Goal: Complete the AI backend pillars in the product roadmap.
 
-- [x] Add metrics for API requests, latency, errors, and readiness.
-- [x] Add resource reconciliation metrics.
-- [x] Add outbox backlog and publish-failure metrics.
-- [x] Add Qdrant health and query metrics.
-- [x] Add agent invocation, timeout, crash, and dependency metrics.
-- [x] Add trace/request correlation.
-- [x] Add backup and restore runbooks.
-- [x] Add failure-injection tests for PostgreSQL, Qdrant, and agent processes.
-- [x] Add operational dashboards after metric names stabilize.
+- [ ] **4.1 Knowledge / RAG Pipelines**: Add document ingestion, chunking, embedding job tracking, and semantic retrieval endpoints + UI (`#/knowledge`) linking Storage Buckets -> Models -> Vector Databases.
+- [ ] **4.2 Tools & MCP Server Hosting**: Add `Tool` and `MCPServer` CRUD, connection health checks, allowlisted egress policies, and binding controls for `AgentFunction`s (`#/tools`).
+- [ ] **4.3 Guardrails & Human Approvals**: Add configurable input/output guardrail rules and an approval queue UI/API for sensitive tool calls.
+- [ ] **4.4 Tracing & Evaluations**: Add trace/span ingestion per agent & model request plus prompt/dataset evaluation runs (`#/traces`).
 
-## 9. Kubernetes and production expansion
+---
 
-Start only after the Phase 1 local definition of done is met.
+## Step 5 — Observability, Testing & Launch Packaging
 
-- [ ] Define CRD projection from the core v1 resource model.
-- [ ] Implement controller/reconciler interfaces shared with local mode.
-- [ ] Implement transactional outbox publisher to NATS JetStream.
-- [ ] Add Qdrant Kubernetes deployment/operator integration.
-- [ ] Add resource requests, limits, security contexts, and NetworkPolicies.
-- [ ] Add liveness/readiness/startup probes.
-- [ ] Add Secrets/ConfigMaps and external dependency configuration.
-- [ ] Add PodDisruptionBudgets and migration Jobs.
-- [ ] Add backup/restore controllers.
-- [ ] Add gVisor runtime integration.
-- [ ] Add HA installation documentation and tested Helm releases.
+Goal: Verify reliability, security, and deployment artifacts before public release.
 
-## 10. Later platform capabilities
-
-- [x] Object storage and signed URLs. Added a backend-neutral HMAC-SHA256 signer with bounded TTLs, method binding, safe object paths, constant-time verification, and focused tests/documentation; provider adapters remain a later integration boundary.
-- [x] Model gateway and token accounting. Added a provider-neutral gateway, deterministic fallback token estimation, and bounded in-memory usage ledger with quota enforcement; durable billing remains an integration boundary.
-- [x] Knowledge/RAG pipelines. Added deterministic document chunking and bounded in-memory lexical retrieval as a dependency-free local pipeline boundary; embedding and durable vector adapters remain replaceable.
-- [x] Tracing and evaluation suites. Added in-process trace/span recording and deterministic evaluation cases with per-case results and pass-rate summaries; exporters remain integration boundaries.
-- [x] Guardrails and human approvals. Added ordered guardrail decisions and scoped, expiring, single-use approval tokens; durable audit and identity workflows remain integration boundaries.
-- [ ] MCP server hosting.
-- [ ] Budgets and quotas.
-- [ ] Additional vector engines.
-- [ ] Multi-cluster data planes.
-- [ ] SSO/SCIM, BYOK, compliance exports, and air-gapped bundles.
-
-## Current next action
-
-Implement the next unchecked items in Sections 1–3:
-
-1. ~~Add `GET /v1/projects` with pagination and filtering.~~ Done (cursor pagination via `limit`/`cursor`, filters via `phase`/`name`, covered by unit tests).
-2. Implement `archon dev` and `archon dev down`.
-3. Implement the Qdrant adapter and reconciliation loop.
-4. Connect the dashboard to real API data.
+- [ ] **5.1 Prometheus Metrics & Diagnostics**: Implement `/metrics` (HTTP latency/errors, database/model/function counts, token usage) and a sanitized support diagnostics export bundle.
+- [ ] **5.2 OpenAPI Spec & Copy-Paste SDK Snippets**: Publish `/v1/openapi.json` covering all live routes and add JS/Python/curl usage snippets in Databases, Storage, Functions, and Models views.
+- [ ] **5.3 Automated Test Suite**: Add automated API integration tests, RBAC/IDOR security tests, and headless browser E2E tests covering login, CRUD, signed URLs, and destructive flows.
+- [ ] **5.4 Docker, Compose, Helm & CI Alignment**: Update `deploy/Dockerfile`, `deploy/docker-compose.yml`, `deploy/helm/archon-ai/`, and `.github/workflows/ci.yml` to build, test, and run the Node.js control plane cleanly.
+- [ ] **5.5 Launch Truth Audit**: Reconcile `docs/CAPABILITY_STATUS.md`, `PRODUCT_CONTROL_PLANE_TODO.md`, and `marketing-web/` so every capability status (`Available`, `Preview`, `Planned`) matches shipped behavior.

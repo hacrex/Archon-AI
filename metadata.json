@@ -1,0 +1,5 @@
+{
+  "name": "Archon AI Control Plane",
+  "description": "Self-hostable AI infrastructure control plane dashboard and API",
+  "requestFramePermissions": []
+}

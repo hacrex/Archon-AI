@@ -1,0 +1,15 @@
+{
+  "name": "archon-ai-control-plane",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --check control-plane-web/app.js",
+    "lint": "node --check server.js && node --check control-plane-web/app.js && node --check control-plane-web/src/api.js && node --check control-plane-web/src/app.js && node --check control-plane-web/src/components.js && node --check control-plane-web/src/live-routes.js && node --check control-plane-web/src/routes.js && node --check control-plane-web/src/services-routes.js && node --check control-plane-web/src/state.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  }
+}
