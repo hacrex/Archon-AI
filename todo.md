@@ -179,7 +179,7 @@ Start only after the Phase 1 local definition of done is met.
 - [x] Object storage and signed URLs. Added a backend-neutral HMAC-SHA256 signer with bounded TTLs, method binding, safe object paths, constant-time verification, and focused tests/documentation; provider adapters remain a later integration boundary.
 - [x] Model gateway and token accounting. Added a provider-neutral gateway, deterministic fallback token estimation, and bounded in-memory usage ledger with quota enforcement; durable billing remains an integration boundary.
 - [x] Knowledge/RAG pipelines. Added deterministic document chunking and bounded in-memory lexical retrieval as a dependency-free local pipeline boundary; embedding and durable vector adapters remain replaceable.
-- [ ] Tracing and evaluation suites.
+- [x] Tracing and evaluation suites. Added in-process trace/span recording and deterministic evaluation cases with per-case results and pass-rate summaries; exporters remain integration boundaries.
 - [ ] Guardrails and human approvals.
 - [ ] MCP server hosting.
 - [ ] Budgets and quotas.

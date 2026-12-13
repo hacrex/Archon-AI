@@ -235,7 +235,7 @@ The following inventory is generated from the unchecked checkboxes in `todo.md`.
 - [x] **E079** — Object storage and signed URLs. Added a backend-neutral HMAC-SHA256 signed-URL primitive with method binding, bounded expiry, safe bucket/key validation, constant-time verification, tests, and adapter-boundary documentation. _(todo.md:179)_
 - [x] **E080** — Model gateway and token accounting. Added a provider-neutral gateway, deterministic fallback token estimation, and bounded in-memory usage ledger with quota enforcement. _(todo.md:180)_
 - [x] **E081** — Knowledge/RAG pipelines. Added deterministic document chunking and bounded in-memory lexical retrieval as a dependency-free local pipeline boundary. _(todo.md:181)_
-- [ ] **E082** — Tracing and evaluation suites. _(todo.md:182)_
+- [x] **E082** — Tracing and evaluation suites. Added in-process trace/span recording and deterministic evaluation cases with per-case results and pass-rate summaries. _(todo.md:182)_
 - [ ] **E083** — Guardrails and human approvals. _(todo.md:183)_
 - [ ] **E084** — MCP server hosting. _(todo.md:184)_
 - [ ] **E085** — Budgets and quotas. _(todo.md:185)_
