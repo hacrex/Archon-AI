@@ -906,10 +906,17 @@ func (s *Server) databaseCollection(w http.ResponseWriter, r *http.Request, proj
 			return
 		}
 		if s.provisioner != nil {
+			reconcileStarted := time.Now()
 			phase, message := "Ready", "Qdrant collection is ready"
-			if err := s.provisioner.Ensure(r.Context(), &instance); err != nil {
-				phase, message = "Degraded", err.Error()
+			reconcileErr := s.provisioner.Ensure(r.Context(), &instance)
+			if reconcileErr != nil {
+				phase, message = "Degraded", reconcileErr.Error()
 			}
+			result := "success"
+			if reconcileErr != nil {
+				result = "failure"
+			}
+			s.metrics.observeReconciliation("database_instance", "ensure", result, time.Since(reconcileStarted))
 			if statuses, ok := s.store.(statusStore); ok {
 				if err := statuses.UpdateDatabaseInstanceStatus(r.Context(), instance.Metadata.UID, phase, message, instance.Metadata.Generation); err != nil {
 					writeError(w, http.StatusInternalServerError, "status_update_failed", "database instance was created but its status could not be updated")

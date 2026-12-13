@@ -1,6 +1,6 @@
 # Remaining roadmap tasks
 
-Updated after E059. The remaining inventory is E060–E088: 29 unchecked items.
+Updated after E060. The remaining inventory is E061–E088: 28 unchecked items.
 
 ## M4 — CLI and developer experience
 
@@ -25,7 +25,7 @@ Updated after E059. The remaining inventory is E060–E088: 29 unchecked items.
 ## M6 — Observability and operations
 
 - [x] **E059** — Add metrics for API requests, latency, errors, and readiness. The API exposes Prometheus text metrics for request totals, latency buckets, error totals, and dependency readiness at `/metrics`. _(todo.md:151)_
-- [ ] **E060** — Add resource reconciliation metrics. _(todo.md:152)_
+- [x] **E060** — Add resource reconciliation metrics. Database-instance provisioning exposes reconciliation attempt totals and duration histograms labeled by resource, operation, and outcome. _(todo.md:152)_
 - [ ] **E061** — Add outbox backlog and publish-failure metrics. _(todo.md:153)_
 - [ ] **E062** — Add Qdrant health and query metrics. _(todo.md:154)_
 - [ ] **E063** — Add agent invocation, timeout, crash, and dependency metrics. _(todo.md:155)_
